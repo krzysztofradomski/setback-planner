@@ -195,8 +195,9 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
     if (path === '/api/funnel' && method === 'GET') {
         const days = z.coerce.number().int().min(1).max(365).default(30).parse(url.searchParams.get('days') ?? undefined);
         const since = new Date(Date.now() - (days - 1) * 86400000).toISOString().slice(0, 10);
-        const rows = (await env.DB.prepare('SELECT source,step,SUM(count) AS count FROM funnel WHERE day>=? GROUP BY source,step').bind(since).all<{ source: string; step: string; count: number }>()).results;
-        return response({ days, since, steps: funnelSteps, rows });
+        // One row per day, campaign and step: the stats page sums, filters and charts them itself.
+        const rows = (await env.DB.prepare('SELECT day,source,step,count FROM funnel WHERE day>=? ORDER BY day').bind(since).all<{ day: string; source: string; step: string; count: number }>()).results;
+        return response({ days, since, today: new Date().toISOString().slice(0, 10), steps: funnelSteps, rows });
     }
     return fail(404, 'API route not found');
 }

@@ -1,5 +1,5 @@
 import "./ui.css";
-type Tab = "houses" | "parcel" | "garden" | "project" | "presentation";
+type Tab = "houses" | "parcel" | "garden" | "project";
 const copy = {
   en: {
     layerplanning: "Local spatial plans",
@@ -19,7 +19,6 @@ const copy = {
     parcel: "Parcel",
     garden: "Garden",
     project: "Result",
-    presentation: "Stats",
     backPlan: "Back to plan",
     selected: "Inspector",
     houseTitle: "Find your home",
@@ -31,8 +30,6 @@ const copy = {
     gardenIntro: "Structures, planting, paths and outdoor spaces.",
     projectTitle: "Your project",
     projectIntro: "Saved locally. Export a backup or share the current layout.",
-    presentationTitle: "Statistics",
-    presentationIntro: "Usage by campaign and campaign links.",
     workspace: "Concept project",
     saved: "Saved on this device",
     share: "Share project",
@@ -66,7 +63,6 @@ const copy = {
     parcel: "Działka",
     garden: "Ogród",
     project: "Wynik",
-    presentation: "Statystyki",
     backPlan: "Wróć do planu",
     selected: "Właściwości",
     houseTitle: "Wybierz swój dom",
@@ -77,8 +73,6 @@ const copy = {
     gardenIntro: "Mała architektura, zieleń, ścieżki i wypoczynek.",
     projectTitle: "Twój projekt",
     projectIntro: "Zapisany lokalnie. Pobierz kopię lub udostępnij układ.",
-    presentationTitle: "Statystyki",
-    presentationIntro: "Ruch według kampanii i linki kampanii.",
     workspace: "Projekt koncepcyjny",
     saved: "Zapis na tym urządzeniu",
     share: "Udostępnij projekt",
@@ -101,7 +95,6 @@ const icons = {
   garden:
     '<path d="M12 21v-9 M12 15C3 15 3 5 3 5s9-1 9 10Zm0-5c0-7 8-7 8-7s1 8-8 9"/>',
   project: '<path d="M4 3h11l5 5v13H4Z M14 3v6h6 M8 13h8 M8 17h5"/>',
-  presentation: '<path d="M3 4h18v12H3Z M12 16v5 M8 21h8 M8 8l3 3 5-4"/>',
   selected: '<path d="M4 6h16 M4 12h16 M4 18h16 M8 3v6 M16 9v6 M10 15v6"/>',
 };
 const icon = (key: keyof typeof icons) =>
@@ -162,13 +155,6 @@ export function mountWorkspace({
     };
     nav.append(button);
   }
-  const inquiries = document.createElement("button");
-  inquiries.type = "button";
-  inquiries.className = "ghost-action";
-  inquiries.dataset.workspaceTab = "presentation";
-  inquiries.innerHTML = icon("presentation") + '<span data-ui="presentation"></span>';
-  inquiries.onclick = () => activate("presentation");
-  actions.prepend(inquiries);
   header.querySelector(".project-identity")!.replaceChildren(nav);
   const intro = document.createElement("div");
   intro.className = "library-heading";
@@ -189,7 +175,6 @@ export function mountWorkspace({
     "parcel",
     "garden",
     "project",
-    "presentation",
   ] as const) {
     const panel = document.createElement("div");
     panel.className = "workspace-panel";
@@ -236,7 +221,6 @@ export function mountWorkspace({
   }
   panels.project.append(saveSection, drawSection);
   move(".foot", "project");
-  move("#business-host", "presentation");
   const inspector = document.createElement("aside");
   inspector.className = "inspector";
   inspector.setAttribute("aria-label", "Object inspector");
@@ -289,7 +273,6 @@ export function mountWorkspace({
             parcel: "parcelTitle",
             garden: "gardenTitle",
             project: "projectTitle",
-            presentation: "presentationTitle",
           } as const
         )[active]
       ];
@@ -301,7 +284,6 @@ export function mountWorkspace({
             parcel: "parcelIntro",
             garden: "gardenIntro",
             project: "projectIntro",
-            presentation: "presentationIntro",
           } as const
         )[active]
       ];

@@ -315,9 +315,6 @@ body {
 .workspace .workspace-nav button[data-workspace-tab="selected"] {
   display: none;
 }
-.workspace .workspace-nav button[data-workspace-tab="presentation"] {
-  margin-top: auto;
-}
 
 /* library panel */
 .workspace .rail {
@@ -2149,9 +2146,6 @@ body {
   .workspace .workspace-nav button svg {
     width: 20px;
     height: 20px;
-  }
-  .workspace .workspace-nav button[data-workspace-tab="presentation"] {
-    display: none;
   }
   .workspace .workspace-nav button[data-workspace-tab="selected"] {
     display: flex;
@@ -4481,14 +4475,3 @@ body,
 .land-register .land-open{display:inline-block;margin-top:6px;font-weight:700;color:#2f5bea}
 .land-register .land-status:empty{display:none}
 .land-register .land-status{color:#1d2430;font-weight:600}
-
-/* Owner-only statistics tab */
-body:not(.admin) .workspace [data-workspace-tab="presentation"]{display:none!important}
-#business-host{overflow-x:hidden}
-#business-host .funnel-table{overflow-x:auto;max-width:100%}
-#business-host .funnel-table table{border-collapse:collapse;font-size:12px;white-space:nowrap}
-#business-host .funnel-table th,#business-host .funnel-table td{padding:4px 6px;text-align:right;border-bottom:1px solid #e3e1da}
-#business-host .funnel-table th:first-child,#business-host .funnel-table td:first-child{text-align:left;position:sticky;left:0;background:#faf9f5}
-#business-host .funnel-table p{white-space:normal}
-#business-host .campaign-link{width:100%;box-sizing:border-box;font-size:12px}
-#business-host canvas{max-width:100%;height:auto;display:block;margin:8px 0}
