@@ -57,3 +57,14 @@ test('design table counts choices and fit share', () => {
   const d = designs(events);
   assert.deepEqual(d.map(x => [x.model, x.chosen, x.auto, x.fits, x.fitsAlone, x.checked]), [['de-75', 0, 1, 1, 0, 1], ['de-105', 1, 0, 0, 1, 1], ['de-165', 0, 0, 0, 0, 1]]);
 });
+test('repeat checks of one parcel stack into the newest row with a count', async () => {
+  const { groupChecks } = await import('../public/admin/stats.ts');
+  const base = { address: 'Błonie', area: 955, fits: [], fitsAlone: [], options: [] };
+  const rows = groupChecks([
+    { ...base, at: 3, parcel: 'A', method: 'address', source: 'direct', designs: ['de-135 (auto)'] },
+    { ...base, at: 2, parcel: 'B', method: 'id', source: 'direct', designs: [] },
+    { ...base, at: 1, parcel: 'A', method: 'map', source: 'direct', designs: ['de-165'] },
+  ]);
+  assert.deepEqual(rows.map(r => [r.parcel, r.count, r.at, r.method]), [['A', 2, 3, 'address, map'], ['B', 1, 2, 'id']]);
+  assert.deepEqual(rows[0].designs, ['de-135 (auto)', 'de-165']);
+});

@@ -49,6 +49,19 @@ export function checks(events: UsageRow[]): Check[] {
     return { at: e.at, source: e.source, address: str(e.data.address), parcel, area: Number(e.data.area) || 0, method: str(e.data.method), fits: Object.entries(fit ?? {}).filter(([, v]) => v === 'yes').map(([k]) => k), fitsAlone: Object.entries(fit ?? {}).filter(([, v]) => v === 'alone').map(([k]) => k), designs, options };
   }).sort((a, b) => b.at - a.at);
 }
+/** Checks of the same parcel stacked into one row (the newest), with how many times it was checked and everything placed or switched on across them. Newest first. */
+export function groupChecks(list: Check[]): (Check & { count: number })[] {
+  const out = new Map<string, Check & { count: number }>();
+  const join = (a: string[], b: string[]) => [...new Set([...a, ...b])];
+  for (const c of list) {
+    const g = out.get(c.parcel);
+    if (!g) { out.set(c.parcel, { ...c, count: 1 }); continue; }
+    g.count++;
+    g.designs = join(g.designs, c.designs); g.options = join(g.options, c.options);
+    g.method = join(g.method.split(', '), [c.method]).join(', '); g.source = join(g.source.split(', '), [c.source]).join(', ');
+  }
+  return [...out.values()];
+}
 /** Town from the searched address ("Błonie, Poniatowskiego 28" → "Błonie"); without one, the commune code from the parcel id. */
 export function townOf(address: string, parcel: string): string {
   const town = address.split(',')[0].trim();

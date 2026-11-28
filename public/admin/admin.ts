@@ -1,6 +1,6 @@
 // Owner statistics page for ub.radomski.dev: sign-in, usage by step / day / campaign, and the campaign link + QR builder.
 // Counts are anonymous (one per page load and step); see public/core/funnel.ts.
-import { ALL, totals, daily, campaigns, share, campaignCsv, checks, townOf, countBy, designs, checksCsv, type Row, type UsageRow } from './stats.ts';
+import { ALL, totals, daily, campaigns, share, campaignCsv, checks, groupChecks, townOf, countBy, designs, checksCsv, type Row, type UsageRow } from './stats.ts';
 
 const STEP_LABEL: Record<string, string> = { visit: 'Wejścia', parcel: 'Działka potwierdzona', house: 'Dom wybrany', view3d: 'Widok 3D', report: 'Pełny raport', share: 'Udostępnienie', video: 'Film 9:16' };
 const STEP_SHORT: Record<string, string> = { visit: 'Wejścia', parcel: 'Działka', house: 'Dom', view3d: '3D', report: 'Raport', share: 'Udost.', video: 'Film' };
@@ -202,7 +202,7 @@ function countList(title: string, note: string, entries: [string, number][], lim
 
 let showAllChecks = false;
 function usageCards(events: UsageRow[], truncated: boolean): HTMLElement[] {
-  const list = checks(events);
+  const list = checks(events), stacked = groupChecks(list);
   const towns = countBy(events, 'check', d => townOf(String(d.address ?? ''), String(d.parcel ?? '')));
   const extras = [...countBy(events, 'option', d => (d.name !== 'parking' && d.value === 'on' ? OPTION[String(d.name)] : null)), ...countBy(events, 'option', d => (d.name === 'parking' ? OPTION[String(d.value)] : null))].sort((a, b) => b[1] - a[1]);
   const finishes = countBy(events, 'finish', d => `${PART[String(d.part)] ?? d.part}: ${d.value}`);
@@ -213,19 +213,19 @@ function usageCards(events: UsageRow[], truncated: boolean): HTMLElement[] {
   const referrers = countBy(events, 'visit', d => String(d.referrer || 'bez strony odsyłającej (wpisany adres, QR, aplikacja)'));
   const extrasByModel = countBy(events, 'option', d => (d.value === 'on' || (d.name === 'parking' && d.value !== 'none') ? `${MODEL(String(d.model))}: ${OPTION[String(d.name === 'parking' ? d.value : d.name)]}` : null));
 
-  const rows = (showAllChecks ? list : list.slice(0, 50)).map(c => h('tr', { class: 'static' },
-    h('td', {}, timeFmt.format(c.at)), h('td', { class: 'wrap' }, c.address || '–'), h('td', {}, c.parcel), h('td', {}, num.format(c.area) + ' m²'),
-    h('td', {}, METHOD[c.method] ?? c.method), h('td', {}, c.source),
+  const rows = (showAllChecks ? stacked : stacked.slice(0, 50)).map(c => h('tr', { class: 'static' },
+    h('td', {}, timeFmt.format(c.at), c.count > 1 ? h('span', { class: 'small', title: `Sprawdzona ${c.count} razy; pokazano najnowsze` }, ` · ${c.count}×`) : ''), h('td', { class: 'wrap' }, c.address || '–'), h('td', {}, c.parcel), h('td', {}, num.format(c.area) + ' m²'),
+    h('td', {}, c.method.split(', ').map(m => METHOD[m] ?? m).join(', ')), h('td', {}, c.source),
     h('td', { class: 'wrap' }, c.fits.map(MODEL).join(', ') + (c.fitsAlone.length ? (c.fits.length ? '; ' : '') + c.fitsAlone.map(MODEL).join(', ') + ' bez wiaty/garażu' : '') || (c.fits.length + c.fitsAlone.length === 0 ? '–' : '')),
     h('td', { class: 'wrap' }, c.designs.map(d => MODEL(d.replace(' (auto)', '')) + (d.endsWith('(auto)') ? ' (auto)' : '')).join(', ') || '–'),
     h('td', { class: 'wrap' }, c.options.map(o => OPTION[o] ?? o).join(', ') || '–')));
   const csv = h('button', { type: 'button', onclick: () => download(checksCsv(list), `dzialki-${data!.since}-${data!.today}.csv`) }, 'Pobierz CSV');
   const checksCard = h('section', { class: 'card' },
-    h('header', {}, h('div', {}, h('h2', {}, `Sprawdzone działki (${num.format(list.length)})`), h('p', { class: 'small' }, 'Działki potwierdzone przez odwiedzających: adres z wyszukiwania, numer działki, powierzchnia, które projekty się mieszczą, co ustawiono i jakie dodatki włączono w tej samej wizycie.')), csv),
+    h('header', {}, h('div', {}, h('h2', {}, `Sprawdzone działki (${num.format(stacked.length)}${stacked.length < list.length ? `, sprawdzeń: ${num.format(list.length)}` : ''})`), h('p', { class: 'small' }, 'Działki potwierdzone przez odwiedzających: adres z wyszukiwania, numer działki, powierzchnia, które projekty się mieszczą, co ustawiono i jakie dodatki włączono w tej samej wizycie. Ta sama działka sprawdzona kilka razy to jeden wiersz z liczbą sprawdzeń (CSV zawiera każde osobno).')), csv),
     list.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'checks' },
       h('thead', {}, h('tr', {}, ...['Kiedy', 'Adres', 'Działka', 'Pow.', 'Jak', 'Kampania', 'Mieszczą się', 'Ustawiony dom', 'Dodatki'].map(t => h('th', { scope: 'col' }, t)))),
       h('tbody', {}, ...rows))) : h('p', { class: 'empty' }, 'Brak sprawdzonych działek w tym okresie.'),
-    list.length > 50 ? h('button', { type: 'button', onclick: () => { showAllChecks = !showAllChecks; render(); } }, showAllChecks ? 'Pokaż 50 najnowszych' : `Pokaż wszystkie (${list.length})`) : '');
+    stacked.length > 50 ? h('button', { type: 'button', onclick: () => { showAllChecks = !showAllChecks; render(); } }, showAllChecks ? 'Pokaż 50 najnowszych' : `Pokaż wszystkie (${stacked.length})`) : '');
 
   const ds = designs(events);
   const designCard = h('section', { class: 'card' },
