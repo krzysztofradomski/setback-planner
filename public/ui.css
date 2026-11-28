@@ -4469,24 +4469,6 @@ body,
  90%{animation-timing-function:ease-in-out;transform:translateY(.5px) rotateX(.5deg)}
  100%{opacity:1;transform:none}}
 
-/* First-person walk-through overlay in the 3D view */
-.walk-hud{position:absolute;inset:0;pointer-events:none;z-index:5;font:500 13px var(--f-ui,system-ui)}
-.walk-hud>*{pointer-events:auto}
-.walk-tip{position:absolute;left:50%;bottom:20px;transform:translateX(-50%);padding:8px 14px;border-radius:999px;background:rgba(20,26,36,.72);color:#fff;white-space:nowrap;pointer-events:none;animation:walk-tip 6s ease 1.6s both}
-@keyframes walk-tip{0%,80%{opacity:1}100%{opacity:0}}
-.walk-exit{position:absolute;top:16px;right:16px;border:0;border-radius:12px;padding:8px 12px;background:#fff;color:#1d2430;font-weight:700;cursor:pointer;box-shadow:0 4px 14px rgba(20,26,36,.18)}
-.walk-exit kbd{margin-left:6px;padding:1px 5px;border-radius:4px;background:#eef0f5;font:600 11px var(--f-ui,system-ui)}
-.walk-map{position:absolute;left:16px;bottom:16px;width:180px;height:120px;border-radius:12px;background:rgba(255,255,255,.86);box-shadow:0 4px 14px rgba(20,26,36,.18)}
-.walk-pad{display:none;position:absolute;right:20px;bottom:20px;grid-template-columns:repeat(3,52px);grid-template-rows:repeat(3,52px)}
-.walk-pad button{border:0;border-radius:50%;background:rgba(255,255,255,.88);font-size:18px;color:#1d2430;box-shadow:0 4px 14px rgba(20,26,36,.2);touch-action:none;user-select:none}
-.walk-pad [data-pad="0,1"]{grid-area:1/2}.walk-pad [data-pad="-1,0"]{grid-area:2/1}.walk-pad [data-pad="1,0"]{grid-area:2/3}.walk-pad [data-pad="0,-1"]{grid-area:3/2}
-@media (pointer:coarse){.walk-pad{display:grid}.walk-tip{bottom:auto;top:16px;left:16px;transform:none;white-space:normal;max-width:60%}.walk-map{width:150px;height:100px}}
-.stage:has(.walk-hud) #verdict,.stage:has(.walk-hud) #viewer-note{display:none}
-/* walk HUD in the landing's palette: warm white with the orange accent */
-.walk-map{background:rgba(250,249,245,.92)}
-.walk-exit,.walk-pad button{background:#faf9f5;color:#1d2430}
-.walk-pad button:active{background:#ff6a00;color:#fff}
-.walk-tip{background:rgba(255,106,0,.92)}
 /* Extras (carport, solar panels, chimney, ventilation, heat pump) stay orange: they are the options you can add.
    Dimension lines read in ink with a paper halo over the plot. */
 .welcome-drawing .wd-extra i,.welcome-drawing .wd-carport3d>.rt{background:#ff6a00}
