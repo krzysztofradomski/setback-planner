@@ -129,8 +129,11 @@ export function buildOpening(origin: THREE.Vector3, u: THREE.Vector3, n: THREE.V
   } else if (opening.type === 'door') {
     const leaf = onWall(frame, cx, cy, .07, w, h, .06, frameMat); leaf.userData.plainColour = '#ff6a00'; group.add(leaf);
     group.add(onWall(frame, cx + w * .3, cy, .12, .03, h * .55, .03, mat('#c9cdd0', .3, { metalness: .8 })));
+    // Porch lamp over the entrance: dark by day, lit with a warm pool of light at night (viewer switches it).
+    const lamp = onWall(frame, cx, opening.sill + h + .25, .1, .22, .12, .14, mat('#f4e6c8', .4)); lamp.userData.lamp = true; group.add(lamp);
+    const glow = new THREE.PointLight('#ffc874', 0, 7, 2); glow.position.copy(origin).addScaledVector(u, cx).addScaledVector(n, .7).setY(opening.sill + h + .1); glow.userData.nightLight = 5; group.add(glow);
   } else {
-    const glass = onWall(frame, cx, cy, .055, w - bar, h - bar, .02, mat('#22303a', .08, { metalness: .6, transparent: true, opacity: .55 })); glass.userData.plainColour = '#7fa9c4'; group.add(glass);
+    const glass = onWall(frame, cx, cy, .055, w - bar, h - bar, .02, mat('#22303a', .08, { metalness: .6, transparent: true, opacity: .55 })); glass.userData.plainColour = '#7fa9c4'; glass.userData.glass = true; group.add(glass);// glows warm at night (viewer)
     // Catalogue renders show external timber blinds lowered over the upper part of each window.
     if (blinds) { const drop = (h - bar) * .55, tex = slats(); tex.repeat.set(1, drop / .5); group.add(onWall(frame, cx, opening.sill + h - bar / 2 - drop / 2, .065, w - bar * 1.6, drop, .015, mat('#ffffff', .8, { map: tex }))); }
     const bars: [number, number, number, number][] = [[0, h / 2 - bar / 2, w, bar], [0, -h / 2 + bar / 2, w, bar], [-w / 2 + bar / 2, 0, bar, h], [w / 2 - bar / 2, 0, bar, h]];

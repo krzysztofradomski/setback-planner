@@ -35,7 +35,11 @@ export function createViewer(container:HTMLElement,onFailure:()=>void){
   const scene=new THREE.Scene(),content=new THREE.Group();scene.add(content);
   // Sky gradient and a neutral meadow around the parcel so the plot sits in a landscape, fading into the horizon fog.
   const sky=(top:string,horizon:string)=>{const c=document.createElement('canvas');c.width=2;c.height=256;const g=c.getContext('2d');if(g){const grad=g.createLinearGradient(0,0,0,256);grad.addColorStop(0,top);grad.addColorStop(1,horizon);g.fillStyle=grad;g.fillRect(0,0,2,256);}const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;return t;};
-  const daySky=sky('#5ea8ff','#e8f2ff'),nightSky=sky('#070d16','#1b2838'),greySky=sky('#7f8b95','#cdd3d6'),rainSky=sky('#4a5560','#8d979d'),snowSky=sky('#aab4bd','#eef1f3');
+  const daySky=sky('#5ea8ff','#e8f2ff'),nightSky=sky('#070d16','#1b2838'),greySky=sky('#7f8b95','#cdd3d6'),rainSky=sky('#4a5560','#8d979d'),snowSky=sky('#aab4bd','#eef1f3'),duskSky=sky('#3a4677','#f2a36e');
+  // Night: stars on a dome (clear nights only), lit windows and lamps; dusk and dawn (sun within 6° of the horizon) get a warm sky.
+  let phase:'day'|'dusk'|'night'='day',baseExposure=1.1;
+  const stars=(()=>{const n=1600,p=new Float32Array(n*3);for(let i=0;i<n;i++){const a=Math.random()*Math.PI*2,y=.08+Math.random()*.92,r=Math.sqrt(1-y*y);p.set([Math.cos(a)*r,y,Math.sin(a)*r],i*3);}const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(p,3));const m=new THREE.Points(g,new THREE.PointsMaterial({color:'#eef3ff',size:1.6,sizeAttenuation:false,fog:false,transparent:true,opacity:.85,depthWrite:false}));m.visible=false;m.frustumCulled=false;return m;})();
+  scene.add(stars);
   // Rain and snow particles around the parcel; animated only while visible.
   // Snow: soft round flakes in two sizes (near big, far fine), each with its own fall speed and a swirl phase, drifting with a light wind.
   let weatherFx:THREE.Group|null=null,weatherKind='clear',weatherBox=new THREE.Box3(),frame=0,last=0,flakeData:Float32Array[]=[];
@@ -85,10 +89,11 @@ export function createViewer(container:HTMLElement,onFailure:()=>void){
   let mode:'top'|'axonometric'|'orbit'|'interior'|'walk'='axonometric';let active=true,signature='',extent=50,center=new THREE.Vector3(),disposed=false;
   // White model by default: every mesh is swapped to a plain white material only for the draw call, so the scene's own
   // materials are never touched. userData.plainColour keeps an accent (setback line, boundary, tree crowns).
-  let plain=true;const plainMats=new Map<string,THREE.Material>(),plainSky=sky('#ffffff','#e9edf4'),plainFog=new THREE.Fog('#eef1f6',1,2);
+  let plain=true;const plainMats=new Map<string,THREE.Material>(),plainSky=sky('#ffffff','#e9edf4'),plainNightSky=sky('#121a2e','#34405e'),plainDuskSky=sky('#7d86b0','#f2c9a6'),plainFog=new THREE.Fog('#eef1f6',1,2);
   const plainFor=(m:THREE.Material,o:THREE.Object3D)=>{
     const tint=o.userData.plainColour as string|undefined,line=(o as THREE.Line).isLine,dashed=m instanceof THREE.LineDashedMaterial;
     if(line&&!tint)return m;
+    const glow=o.userData.glow as string|undefined;if(glow){let g=plainMats.get('glow|'+glow);if(!g){g=new THREE.MeshBasicMaterial({color:glow});plainMats.set('glow|'+glow,g);}return g;}// lit windows and lamps stay lit in the white model
     const colour=tint??(o.userData.ground?'#eceff5':'#ffffff'),key=`${colour}|${line}|${dashed}|${m.transparent}|${m.opacity}|${m.side}`;
     let out=plainMats.get(key);
     if(!out){out=line?(dashed?new THREE.LineDashedMaterial({color:colour,dashSize:.6,gapSize:.4}):new THREE.LineBasicMaterial({color:colour})):new THREE.MeshStandardMaterial({color:colour,roughness:.92,transparent:m.transparent,opacity:m.opacity,side:m.side,depthWrite:m.depthWrite});plainMats.set(key,out);}
@@ -97,11 +102,11 @@ export function createViewer(container:HTMLElement,onFailure:()=>void){
   function draw(){
     if(!plain&&mode!=='interior'&&mode!=='walk'){renderer.render(scene,camera);return;}// the interior always uses the landing's white model with orange accents
     const swapped:[THREE.Mesh,THREE.Material|THREE.Material[]][]=[],bg=scene.background,fog=scene.fog;
-    scene.traverse(o=>{const m=o as THREE.Mesh;if(!m.material||o.parent===weatherFx)return;swapped.push([m,m.material]);m.material=Array.isArray(m.material)?m.material.map(x=>plainFor(x,o)):plainFor(m.material,o);});
+    scene.traverse(o=>{const m=o as THREE.Mesh;if(!m.material||o.parent===weatherFx||o===stars)return;swapped.push([m,m.material]);m.material=Array.isArray(m.material)?m.material.map(x=>plainFor(x,o)):plainFor(m.material,o);});
     const fxMats=weatherFx?weatherFx.children.map(c=>(c as THREE.Points).material as THREE.PointsMaterial):[];fxMats.forEach(m=>m.color.set('#4f6487'));// white particles vanish on the white model's sky (and its 1.5× exposure lifts pale tints to white)
-    scene.background=plainSky;if(fog instanceof THREE.Fog){plainFog.near=fog.near*2;plainFog.far=fog.far*2;}scene.fog=plainFog;renderer.toneMappingExposure=1.5;// ACES greys a white surface; lift it back to paper
+    scene.background=phase==='night'?plainNightSky:phase==='dusk'?plainDuskSky:plainSky;plainFog.color.set(phase==='night'?'#232d47':phase==='dusk'?'#e6cdbd':'#eef1f6');if(fog instanceof THREE.Fog){plainFog.near=fog.near*2;plainFog.far=fog.far*2;}scene.fog=plainFog;renderer.toneMappingExposure=1.5;// ACES greys a white surface; lift it back to paper
     renderer.render(scene,camera);
-        weatherFx?.children.forEach(c=>((c as THREE.Points).material as THREE.PointsMaterial).color.set(c.userData.colour));for(const [m,material] of swapped)m.material=material;scene.background=bg;scene.fog=fog;renderer.toneMappingExposure=1.1;
+        weatherFx?.children.forEach(c=>((c as THREE.Points).material as THREE.PointsMaterial).color.set(c.userData.colour));for(const [m,material] of swapped)m.material=material;scene.background=bg;scene.fog=fog;renderer.toneMappingExposure=baseExposure;
   }
   const render=()=>{if(active&&!disposed)draw();};
   controls.addEventListener('change',render);
@@ -254,10 +259,27 @@ export function createViewer(container:HTMLElement,onFailure:()=>void){
     const range=extent,env=project.environment,origin=project.coordinates.projected?.origin;
     const [lon,lat]=origin?geographicPoint([origin.x,origin.y]):[env.longitude,env.latitude];
     const weather=env.weather==='snow'&&env.season!=='winter'?'clouds':env.weather;// snow falls only in winter; older projects may pair it with another season
-    const position=sunPosition(env.date,lat,lon);sun.target.position.copy(center);sun.position.copy(center).add(new THREE.Vector3(position.direction.x,position.direction.y,position.direction.z).multiplyScalar(range*2));sun.intensity=position.daylight?({clear:3,clouds:1,rain:.45,snow:1.3}[weather]??3):0;ambient.intensity=position.daylight?(weather==='rain'?.75:1.15):.18;
-    renderer.setClearColor(position.daylight?'#dce4e7':'#15212f');scene.background=!position.daylight?nightSky:({clear:daySky,clouds:greySky,rain:rainSky,snow:snowSky}[weather]??greySky);setWeather(weather,center,range);
-    // Weather reads at a glance: rain darkens and wets the ground under a low sky, snow whitens it, clouds flatten the light.
-    scene.fog=weather==='clear'?new THREE.Fog(position.daylight?'#e8f2ff':'#1b2838',range*7,range*16):new THREE.Fog({clear:'#c3cacd',clouds:'#c3cacd',rain:'#8d979d',snow:'#e6ebee'}[weather]??'#c3cacd',range*1.2,range*(weather==='clouds'?6:3.2));
+    const position=sunPosition(env.date,lat,lon),alt=position.altitude*180/Math.PI;phase=alt>6?'day':alt>-6?'dusk':'night';
+    const night=phase==='night',dusk=phase==='dusk',d=position.direction;
+    // Sunlight by day; low and orange at dusk (kept just above the horizon so it never lights from below); a cool moon at night, high and opposite the sun.
+    const light=night?new THREE.Vector3(-d.x,.75,-d.z):new THREE.Vector3(d.x,Math.max(d.y,.06),d.z);
+    sun.target.position.copy(center);sun.position.copy(center).add(light.normalize().multiplyScalar(range*2));
+    sun.color.set(night?'#9fb4e6':dusk?'#ffb070':'#fff2d8');
+    sun.intensity=night?(weather==='clear'?.45:.18):({clear:3,clouds:1,rain:.45,snow:1.3}[weather]??3)*(dusk?.55:1);
+    ambient.color.set(night?'#3f5486':dusk?'#f1c9a6':'#e6f2ff');ambient.groundColor.set(night?'#141a24':'#6e775f');
+    ambient.intensity=night?.3:dusk?.8:weather==='rain'?.75:1.15;
+    renderer.setClearColor(night?'#15212f':dusk?'#c9a08e':'#dce4e7');
+    scene.background=night?nightSky:dusk&&(weather==='clear'||weather==='clouds')?duskSky:({clear:daySky,clouds:greySky,rain:rainSky,snow:snowSky}[weather]??greySky);setWeather(weather,center,range);
+    stars.visible=night&&weather==='clear';stars.scale.setScalar(range*10);stars.position.set(center.x,0,center.z);
+    // Weather reads at a glance: rain darkens and wets the ground under a low sky, snow whitens it, clouds flatten the light. At night every fog goes dark.
+    const fogColour=night?(weather==='snow'?'#2a3446':'#141d2b'):dusk&&weather==='clear'?'#d9a98f':weather==='clear'?'#e8f2ff':({clouds:'#c3cacd',rain:'#8d979d',snow:'#e6ebee'}[weather]??'#c3cacd');
+    scene.fog=weather==='clear'?new THREE.Fog(fogColour,range*7,range*16):new THREE.Fog(fogColour,range*1.2,range*(weather==='clouds'?6:3.2));
+    // Lights: about seven in ten windows glow warm (picked by position, stable), lamps and porch lights switch on.
+    let n=0;content.traverse(o=>{const m=(o as THREE.Mesh).material as THREE.MeshStandardMaterial|undefined;
+      if(o.userData.glass&&m){const lit=(night||dusk)&&(n++*7)%10<7;m.emissive.set('#ffc46e');m.emissiveIntensity=lit?(night?1.4:.6):0;m.opacity=lit&&night?.92:.55;o.userData.glow=lit&&night?'#ffd58f':undefined;}
+      if(o.userData.lamp&&m){m.emissive.set('#ffd08a');m.emissiveIntensity=night||dusk?1.5:0;o.userData.glow=night||dusk?'#ffe2a8':undefined;}
+      if(o.userData.nightLight)(o as THREE.PointLight).intensity=night?o.userData.nightLight:dusk?o.userData.nightLight*.4:0;});
+    lightContext();baseExposure=night?.78:dusk?.95:1.1;renderer.toneMappingExposure=baseExposure;// a darker exposure makes the lit windows the brightest thing at night
     const weatherGround=(c:THREE.Color)=>weather==='rain'?c.multiplyScalar(.68):weather==='snow'?c.lerp(new THREE.Color('#f3f6f8'),.8):c;
     content.traverse(o=>{if(o.userData.parcelGround){const m=(o as THREE.Mesh).material as THREE.MeshStandardMaterial;weatherGround(m.color.set(seasonalGround[env.season]));m.roughness=weather==='rain'?.42:1;}});// wet ground catches the sky's sheen
     (land.material as THREE.MeshStandardMaterial).roughness=weather==='rain'?.5:1;
@@ -269,7 +291,8 @@ export function createViewer(container:HTMLElement,onFailure:()=>void){
   const roofMat=new THREE.MeshStandardMaterial({color:'#8d8a83',roughness:.9});
   // Neighbourhood trees are rebuilt when the season changes (bare and snowy in winter); the spots come from the orthophoto once.
   let canopySpots:TreeSpot[]=[],canopySeason='',canopy:THREE.Group|null=null;
-  let contextGround:THREE.Mesh|null=null;
+  let contextGround:THREE.Mesh|null=null,contextWalls:THREE.MeshStandardMaterial[]=[];
+  function lightContext(){for(const m of contextWalls)m.emissiveIntensity=phase==='night'?.95:phase==='dusk'?.35:0;}
   function seasonCanopy(){
     // Winter lays snow over the aerial photo and the neighbours' roofs (both textured from the summer orthophoto).
     const winter=contextSeason==='winter';
@@ -298,7 +321,7 @@ export function createViewer(container:HTMLElement,onFailure:()=>void){
     canopySpots=spots;canopySeason='';seasonCanopy();
   }
   function setContext(ctx:SceneContext|null){
-    disposeObject(contextGroup);contextActive=!!ctx;canopySpots=[];canopy=null;contextGround=null;
+    disposeObject(contextGroup);contextActive=!!ctx;canopySpots=[];canopy=null;contextGround=null;contextWalls=[];
     content.traverse(o=>{if(o.userData.parcelGround){const m=(o as THREE.Mesh).material as THREE.MeshStandardMaterial;m.opacity=ctx?.3:1;m.depthWrite=!ctx;}});
     if(!ctx){render();return;}
     const plane=new THREE.Mesh(new THREE.PlaneGeometry(ctx.half*2,ctx.half*2),new THREE.MeshStandardMaterial({color:'#ffffff',roughness:1}));
@@ -309,7 +332,9 @@ export function createViewer(container:HTMLElement,onFailure:()=>void){
     const orthoUV={generateTopUV:(_g:THREE.ExtrudeGeometry,v:number[],a:number,b:number,c:number)=>[a,b,c].map(i=>new THREE.Vector2((v[i*3]-x0)/span,1-(-v[i*3+1]-y0)/span)),
       generateSideWallUV:(_g:THREE.ExtrudeGeometry,v:number[],a:number,b:number,c:number,d:number)=>{const ax=v[a*3],ay=v[a*3+1],bx=v[b*3],by=v[b*3+1],len=Math.hypot(bx-ax,by-ay);return [new THREE.Vector2(0,v[a*3+2]),new THREE.Vector2(len,v[b*3+2]),new THREE.Vector2(len,v[c*3+2]),new THREE.Vector2(0,v[d*3+2])];}};
     const facade=(tone:string)=>{const c=document.createElement('canvas');c.width=c.height=64;const g=c.getContext('2d');if(g){g.fillStyle=tone;g.fillRect(0,0,64,64);g.fillStyle='rgba(40,52,60,.78)';g.fillRect(20,18,24,22);g.fillStyle='rgba(255,255,255,.55)';g.fillRect(18,40,28,3);}const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(1/3,1/3);return t;};
-    const walls=['#ece8df','#e4ddd0','#dfe1df','#efe6d6'].map(tone=>new THREE.MeshStandardMaterial({map:facade(tone),roughness:.85}));
+    // Night: the same window rectangle as an emissive map, so neighbours' windows light up warm (lightContext).
+    const windowGlow=(()=>{const c=document.createElement('canvas');c.width=c.height=64;const g=c.getContext('2d');if(g){g.fillStyle='#000';g.fillRect(0,0,64,64);g.fillStyle='#ffc46e';g.fillRect(21,19,22,20);}const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(1/3,1/3);return t;})();
+    const walls=['#ece8df','#e4ddd0','#dfe1df','#efe6d6'].map(tone=>new THREE.MeshStandardMaterial({map:facade(tone),emissiveMap:windowGlow,emissive:'#ffffff',emissiveIntensity:0,roughness:.85}));contextWalls=walls;lightContext();
     roofMat.map=null;roofMat.color.set('#8d8a83');
     const edge=new THREE.LineBasicMaterial({color:'#6f6a60',transparent:true,opacity:.6});
     // Existing buildings on the parcel are drawn as a ground outline, so the planned house stays visible.
