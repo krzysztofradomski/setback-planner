@@ -53,7 +53,10 @@ export function mountBusiness({ container }: { container: HTMLElement }) {
             const newEmail = input('E-mail', 'email', '', first), newPassword = input('Hasło (min. 12 znaków)', 'password', '', first), secret = input('Sekret inicjalizacji', 'password', '', first);
             button('Utwórz konto', async () => {
                 try { session = await api('/api/auth/bootstrap', { email: newEmail.value, password: newPassword.value, bootstrapSecret: secret.value }); }
-                catch (e) { throw Error((e as Error).message === 'Sprawdź wpisane dane.' ? 'Sprawdź e-mail i hasło (min. 12 znaków).' : 'Nie można utworzyć konta: konto już istnieje albo sekret jest nieprawidłowy.', { cause: e }); }
+                catch (e) {
+                    const m = (e as Error).message;
+                    throw Error(({ 'Sprawdź wpisane dane.': 'Sprawdź e-mail i hasło (min. 12 znaków).', 'Brak uprawnień.': 'Sekret inicjalizacji jest nieprawidłowy (albo został już usunięty z serwera).', 'Dane się zmieniły. Odśwież formularz.': 'Konto właściciela już istnieje. Zaloguj się powyżej.', 'Za dużo prób. Spróbuj później.': 'Za dużo prób z tego adresu. Odczekaj 15 minut.' } as Record<string, string>)[m] ?? m, { cause: e });
+                }
                 newPassword.value = secret.value = ''; document.body.classList.add('admin'); await render();
             }, first);
             return;

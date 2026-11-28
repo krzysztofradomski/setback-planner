@@ -9,7 +9,7 @@ import { HttpError, fail, randomToken, digest, tokenHash, passwordHash, equal, a
 // Workers runtime global (types here come from DOM + node, not @cloudflare/workers-types).
 type Rewriter = { on(selector: string, handler: { element(e: { remove(): void; append(html: string, o: { html: boolean }): void }): void }): Rewriter; transform(r: Response): Response };
 declare const HTMLRewriter: (new () => Rewriter) | undefined;
-const credentials = z.object({ email: z.email().max(254).transform(s => s.toLowerCase()), password: z.string().min(12).max(200), bootstrapSecret: z.string().max(300).optional() }).strict();
+const credentials = z.object({ email: z.email().max(254).transform(s => s.toLowerCase()), password: z.string().min(12).max(200), bootstrapSecret: z.string().max(300).transform(v => v.trim().replace(/^BOOTSTRAP_SECRET\s*=\s*/, '').trim()).optional() /* accepts a pasted 'BOOTSTRAP_SECRET=…' line */ }).strict();
 function response(data: unknown, status = 200, headers: Record<string, string> = {}) { return Response.json(data, { status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers } }); }
 // Official registry layers for a located parcel, fetched server-side because the GUGiK/PIG/GDOŚ/ISOK WMS servers send no CORS headers.
 // Only fixed .gov.pl endpoints are queried; the client supplies nothing but a validated EPSG:2180 frame.

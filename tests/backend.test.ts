@@ -71,3 +71,9 @@ test('after the reset the dropped tables are gone and a first owner can be creat
     await ownerSession(env);
     await worker.scheduled(null, env);
 });
+test('first owner can paste the whole BOOTSTRAP_SECRET=… line, with spaces', async () => {
+    const { env } = setup();
+    const r = await api(env, '/api/auth/bootstrap', { email: 'owner@example.com', password: 'a secure password 1234', bootstrapSecret: ' BOOTSTRAP_SECRET=' + 'b'.repeat(40) + '\n' });
+    assert.equal(r.status, 200);
+    assert.equal((await api(env, '/api/auth/bootstrap', { email: 'x@example.com', password: 'a secure password 1234', bootstrapSecret: 'wrong' })).status, 403);
+});
