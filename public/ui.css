@@ -4501,3 +4501,22 @@ body,
 .land-register .land-open{display:inline-block;margin-top:6px;font-weight:700;color:#2f5bea}
 .land-register .land-status:empty{display:none}
 .land-register .land-status{color:#1d2430;font-weight:600}
+
+/* Collapsible side columns (desktop only): .rail-collapsed / .inspector-collapsed on .app; edge tabs on the stage toggle them. */
+.collapse-toggle{display:none}
+@media (min-width:1001px){
+ .app.workspace:not(.journey-intro):not(.journey-discovery) .collapse-toggle{display:grid;place-items:center;position:absolute;top:50%;z-index:6;width:22px;height:56px;margin-top:-28px;padding:0;border:1px solid var(--line,#dfe3ea);background:var(--paper,#f4f6fa);color:#5a6476;font:600 18px/1 system-ui;cursor:pointer;box-shadow:0 2px 8px #2a344614}
+ .collapse-toggle:hover{color:#1f2a3d}
+ .collapse-toggle:focus-visible{outline:2px solid #3d6bf2;outline-offset:2px}
+ .collapse-left{left:0;border-left:0;border-radius:0 10px 10px 0}
+ .collapse-right{right:0;border-right:0;border-radius:10px 0 0 10px}
+ .app.workspace:not(.has-selection) .collapse-right{display:none!important}
+ .app.workspace.rail-collapsed:not(.journey-intro):not(.journey-discovery) .rail,
+ .app.workspace.inspector-collapsed:not(.journey-intro):not(.journey-discovery) .inspector{display:none}
+ .app.workspace.rail-collapsed:not(.journey-intro):not(.journey-discovery){grid-template-columns:0 0 minmax(0,1fr) 0}
+}
+@media (min-width:1280px){
+ .app.workspace.rail-collapsed.has-selection:not(.journey-intro):not(.journey-discovery){grid-template-columns:0 0 minmax(0,1fr) 320px}
+ .app.workspace.inspector-collapsed.has-selection:not(.journey-intro):not(.journey-discovery){grid-template-columns:0 340px minmax(0,1fr) 0}
+ .app.workspace.rail-collapsed.inspector-collapsed.has-selection:not(.journey-intro):not(.journey-discovery){grid-template-columns:0 0 minmax(0,1fr) 0}
+}

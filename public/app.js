@@ -1484,6 +1484,18 @@ import { track, record, setSource } from './core/funnel.ts';
   applyLang(); renderCatalogs();
   buildCorners();
   buildPanel();
+  // Side columns can be collapsed so the plan / 3D view fills the width; the choice is remembered.
+  {
+    const app=document.querySelector('.app'),stage=$('.stage'),KEY='setback-collapsed';
+    let saved=[];try{saved=JSON.parse(localStorage.getItem(KEY)||'[]');}catch{}
+    const sides=[['rail','left',bi('Hide the left panel','Ukryj lewy panel'),bi('Show the left panel','Pokaż lewy panel')],['inspector','right',bi('Hide the right panel','Ukryj prawy panel'),bi('Show the right panel','Pokaż prawy panel')]];
+    for(const [side,edge,hide,show] of sides){
+      const b=document.createElement('button');b.type='button';b.className='collapse-toggle collapse-'+edge;
+      const sync=()=>{const c=app.classList.contains(side+'-collapsed');b.setAttribute('aria-expanded',String(!c));b.title=b.ariaLabel=c?show:hide;b.textContent=(edge==='left')===c?'›':'‹';};
+      b.onclick=()=>{app.classList.toggle(side+'-collapsed');sync();try{localStorage.setItem(KEY,JSON.stringify(sides.map(x=>x[0]).filter(x=>app.classList.contains(x+'-collapsed'))));}catch{}};
+      if(saved.includes(side))app.classList.add(side+'-collapsed');sync();stage.append(b);
+    }
+  }
   new ResizeObserver(() => { const W = svg.clientWidth, H = svg.clientHeight; if (W && H && sheetW && sheetH) { view.ox += (W - sheetW) / 2; view.oy += (H - sheetH) / 2; } sheetW = W; sheetH = H; renderSheet(); }).observe(svg);
   render();
 })();
