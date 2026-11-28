@@ -1151,14 +1151,15 @@ import { track, record, setSource } from './core/funnel.ts';
     buildPanel();render();toast(bi(`Garden designed: ${result.items.length} elements${fence?', hedge and a street gate':''}. Drag or delete anything.`,`Ogród gotowy: ${result.items.length} elementów${fence?', żywopłot i brama od ulicy':''}. Możesz wszystko przesuwać i usuwać.`));
     return result.items.length;
   }
-  const walkButton=document.createElement('button');walkButton.dataset.bi='Walk|Spacer';walkButton.textContent=bi('Walk','Spacer');walkButton.onclick=()=>viewer?.view('walk',tourHouse());$('#viewer-controls').append(walkButton);
-  // Interior: the selected (or first) house with its roof lifted off, rooms from the manufacturer plan; Walk steps inside it.
+  // Interior: the selected (or first) house with its roof lifted off, rooms from the manufacturer plan.
   const tourHouse=()=>get(selected)?.type==='house'?get(selected):state.items.find(i=>i.type==='house');
   const interiorButton=document.createElement('button');interiorButton.id='view-interior';interiorButton.dataset.bi='Interior|Wnętrze';interiorButton.textContent=bi('Interior','Wnętrze');interiorButton.onclick=()=>{const it=tourHouse();if(it)viewer?.view('interior',it);};
   // Toolbar: one camera group, the surroundings toggle, and a "more" menu for screenshot and low power.
   const cameraGroup=document.createElement('div');cameraGroup.className='camera-group';cameraGroup.setAttribute('role','group');cameraGroup.setAttribute('aria-label',bi('Camera','Kamera'));
-  cameraGroup.append($('#view-axon'),$('#view-top'),focusButton,interiorButton,walkButton);
-  cameraGroup.addEventListener('click',e=>{const b=e.target.closest('button'),name=new Map([[$('#view-axon'),'axonometric'],[$('#view-top'),'top'],[focusButton,'focus'],[interiorButton,'interior'],[walkButton,'walk']]).get(b);if(name)record({type:'view',name});});
+  cameraGroup.append($('#view-axon'),$('#view-top'),focusButton,interiorButton);
+  // The chosen camera is marked; the interior is always the white model, so the colour switch is off there.
+  const markCamera=b=>{cameraGroup.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));$('#view-colour').disabled=b===interiorButton;};markCamera(cameraGroup.firstElementChild);
+  cameraGroup.addEventListener('click',e=>{const b=e.target.closest('button'),name=new Map([[$('#view-axon'),'axonometric'],[$('#view-top'),'top'],[focusButton,'focus'],[interiorButton,'interior']]).get(b);if(!name)return;if(name!=='interior'||tourHouse())markCamera(b);record({type:'view',name});});
   const more=document.createElement('details');more.className='viewer-more';more.innerHTML='<summary aria-label="More">⋯</summary><div class="viewer-more-menu"></div>';
   more.querySelector('.viewer-more-menu').append($('#view-capture'),$('#view-video'),$('#view-low').closest('label'));
   // Season, weather and time of day: a chip that opens a small popover (same data as Garden → Season and sunlight).
