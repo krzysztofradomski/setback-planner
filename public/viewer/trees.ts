@@ -7,6 +7,10 @@ const BARK = '#5b4632', TWIGS = '#7a6856', SNOW = '#f4f7f9';
 const CROWN: Record<string, string> = { spring: '#6b9846', summer: '#4b7536', autumn: '#b57138', winter: '#4b7536' };
 const CONIFER = '#2f5a3c', CONIFER_WINTER = '#3b5d48';
 const AUTUMN = ['#c0612b', '#d89a32', '#a8452a', '#7f8a3c'];
+// Spring: fresh light greens plus pink and white blossom (the last two drop petals); summer: deep, varied greens.
+const SPRING = ['#8cbf5a', '#a3cc6b', '#79ad4c', '#f0bfd0', '#f4eee4'], BLOSSOM = 3;
+const SUMMER = ['#3f6e30', '#4f7d37', '#5d8c3c', '#36622d'];
+const PALETTE: Record<string, string[]> = { spring: SPRING, summer: SUMMER, autumn: AUTUMN };
 /** Stable per-tree choice from its position (a tree keeps its colour as the view changes). */
 const pick = (t: { x: number; y: number }, n: number) => ((Math.round(t.x * 3.1 + t.y * 5.7) % n) + n) % n;
 /** A flat, ragged ring of fallen leaves, radius about 1, lying on the ground. */
@@ -68,6 +72,7 @@ export function gardenTree(h: number, w: number, season: string, evergreen: bool
   add(new THREE.Mesh(new THREE.CylinderGeometry(w * .05, w * .06, h * .65, 6), mat('#766045'))).position.y = h * .325;
   const crown = add(new THREE.Mesh(new THREE.SphereGeometry(1, 12, 8), mat(foliage)));
   crown.scale.set(w * .5, h * .4, w * .5); crown.position.y = h * .65;
+  const lobe = add(new THREE.Mesh(crown.geometry, crown.material)); lobe.scale.set(w * .32, h * .26, w * .32); lobe.position.set(w * .24, h * .56, w * .12);
   if (season === 'autumn') { const leaves = new THREE.Mesh(litterGeometry(), mat(foliage, { transparent: true, opacity: .55, depthWrite: false })); leaves.scale.set(w * .7, 1, w * .7); leaves.position.y = .03; g.add(leaves); }
   return g;
 }
@@ -105,8 +110,16 @@ export function canopyTrees(spots: TreeSpot[], season: string, accent: string) {
   } else {
     // Autumn mixes rust, amber, red and a few late-green crowns (one instanced mesh per colour, so the white model's
     // accent still replaces them cleanly), and every tree drops a ring of leaves on the ground.
-    const palette = season === 'autumn' ? AUTUMN : [CROWN[season] ?? CROWN.summer];
-    palette.forEach((colour, k) => instanced(new THREE.IcosahedronGeometry(1, 1), mat(colour, { flatShading: true }), leafy.filter(t => pick(t, palette.length) === k), t => [height(t) - 1.6 * t.s, 2.1 * t.s * (season === 'autumn' ? .92 : 1), 2.4 * t.s, 2.1 * t.s * (season === 'autumn' ? .92 : 1)]));
+    // One instanced mesh per colour (the white model's accent then replaces them cleanly). Each crown gets a smaller second
+    // lobe on a side picked by position, so the canopy reads as clumps of foliage rather than identical balls.
+    const palette = PALETTE[season] ?? [CROWN[season] ?? CROWN.summer], k0 = season === 'autumn' ? .92 : 1;
+    palette.forEach((colour, k) => {
+      const group = leafy.filter(t => pick(t, palette.length) === k), material = mat(colour, { flatShading: true }), ball = new THREE.IcosahedronGeometry(1, 1);
+      instanced(ball, material, group, t => [height(t) - 1.6 * t.s, 2.1 * t.s * k0, 2.4 * t.s, 2.1 * t.s * k0]);
+      const lobes = group.map(t => { const a = (t.x * 1.7 + t.y * 2.3) % (Math.PI * 2); return { x: t.x + Math.cos(a) * 1.1 * t.s, y: t.y + Math.sin(a) * 1.1 * t.s, s: t.s, h: height(t) }; });
+      instanced(ball, material, lobes, t => [(t as TreeSpot & { h: number }).h - 2.3 * t.s, 1.5 * t.s * k0, 1.6 * t.s, 1.5 * t.s * k0]);
+      if (season === 'spring' && k >= BLOSSOM) instanced(litterGeometry(), mat(colour, { transparent: true, opacity: .6, depthWrite: false }), group, t => [.05, 2.8 * t.s, 1, 2.8 * t.s], null);
+    });
     if (season === 'autumn') AUTUMN.forEach((colour, k) => instanced(litterGeometry(), mat(colour, { transparent: true, opacity: .75, depthWrite: false }), leafy.filter(t => pick(t, AUTUMN.length) === k), t => [.05, 3.2 * t.s, 1, 3.2 * t.s], null));
     instanced(new THREE.CylinderGeometry(.12, .18, 1, 6), mat(BARK, { roughness: 1 }), leafy, t => [(height(t) - 2 * t.s) / 2, 1, height(t) - 2 * t.s, 1]);
   }
