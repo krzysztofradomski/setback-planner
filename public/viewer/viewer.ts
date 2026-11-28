@@ -1,6 +1,6 @@
 import {terrainHeight} from '../core/terrain.ts';
 import {parcelPolygons} from '../core/topology.ts';
-import {buildFence} from './fences.ts';import {boundaryFence,BOUNDARY_FENCE_ID} from '../core/fences.ts';
+import {buildFence} from './fences.ts';import {canopyTrees,type TreeSpot} from './trees.ts';import {boundaryFence,BOUNDARY_FENCE_ID} from '../core/fences.ts';
 import {sunPosition,seasonalGround} from '../core/environment.ts';
 import {geographicPoint} from '../core/geospatial.ts';
 import * as THREE from 'three';
@@ -37,22 +37,37 @@ export function createViewer(container:HTMLElement,onFailure:()=>void){
   const sky=(top:string,horizon:string)=>{const c=document.createElement('canvas');c.width=2;c.height=256;const g=c.getContext('2d');if(g){const grad=g.createLinearGradient(0,0,0,256);grad.addColorStop(0,top);grad.addColorStop(1,horizon);g.fillStyle=grad;g.fillRect(0,0,2,256);}const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;return t;};
   const daySky=sky('#5ea8ff','#e8f2ff'),nightSky=sky('#070d16','#1b2838'),greySky=sky('#7f8b95','#cdd3d6'),rainSky=sky('#4a5560','#8d979d'),snowSky=sky('#aab4bd','#eef1f3');
   // Rain and snow particles around the parcel; animated only while visible.
-  let weatherFx:THREE.LineSegments|THREE.Points|null=null,weatherKind='clear',weatherBox=new THREE.Box3(),frame=0,last=0;
+  // Snow: soft round flakes in two sizes (near big, far fine), each with its own fall speed and a swirl phase, drifting with a light wind.
+  let weatherFx:THREE.Group|null=null,weatherKind='clear',weatherBox=new THREE.Box3(),frame=0,last=0,flakeData:Float32Array[]=[];
+  const flakeTexture=(()=>{const c=document.createElement('canvas');c.width=c.height=32;const g=c.getContext('2d');if(g){const r=g.createRadialGradient(16,16,0,16,16,16);r.addColorStop(0,'rgba(255,255,255,1)');r.addColorStop(.45,'rgba(255,255,255,.85)');r.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=r;g.fillRect(0,0,32,32);}const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;return t;})();
   function setWeather(kind:string,center:THREE.Vector3,range:number){
-    if(weatherFx){scene.remove(weatherFx);weatherFx.geometry.dispose();(weatherFx.material as THREE.Material).dispose();weatherFx=null;}
-    weatherKind=kind;if(kind!=='rain'&&kind!=='snow')return;
-    const half=Math.min(range*1.4,120),count=kind==='rain'?9000:7000,top=30,pos=new Float32Array(count*(kind==='rain'?6:3));
-    weatherBox=new THREE.Box3(new THREE.Vector3(center.x-half,0,center.z-half),new THREE.Vector3(center.x+half,top,center.z+half));
-    for(let i=0;i<count;i++){const x=center.x+(Math.random()*2-1)*half,y=Math.random()*top,z=center.z+(Math.random()*2-1)*half;if(kind==='rain'){pos.set([x,y,z,x+.18,y+1.1,z],i*6);}else pos.set([x,y,z],i*3);}
-    const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.BufferAttribute(pos,3));
-    weatherFx=kind==='rain'?new THREE.LineSegments(geometry,new THREE.LineBasicMaterial({color:'#d6e2ef',transparent:true,opacity:.8})):new THREE.Points(geometry,new THREE.PointsMaterial({color:'#ffffff',size:.26,transparent:true,opacity:.95,depthWrite:false}));
-    weatherFx.frustumCulled=false;scene.add(weatherFx);if(!frame)frame=requestAnimationFrame(tick);
+    if(weatherFx){scene.remove(weatherFx);weatherFx.traverse(o=>{const p=o as THREE.Points;if(p.geometry){p.geometry.dispose();(p.material as THREE.Material).dispose();}});weatherFx=null;}
+    weatherKind=kind;flakeData=[];if(kind!=='rain'&&kind!=='snow')return;
+    const half=Math.min(range*1.4,120),top=30;weatherBox=new THREE.Box3(new THREE.Vector3(center.x-half,0,center.z-half),new THREE.Vector3(center.x+half,top,center.z+half));
+    const rand=(a:number,b:number)=>a+Math.random()*(b-a);weatherFx=new THREE.Group();
+    if(kind==='rain'){
+      const count=9000,pos=new Float32Array(count*6);
+      for(let i=0;i<count;i++){const x=center.x+rand(-half,half),y=rand(0,top),z=center.z+rand(-half,half);pos.set([x,y,z,x+.18,y+1.1,z],i*6);}
+      const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.BufferAttribute(pos,3));
+      weatherFx.add(new THREE.LineSegments(geometry,new THREE.LineBasicMaterial({color:'#d6e2ef',transparent:true,opacity:.8})));
+    }else for(const [count,size,opacity] of [[6000,.22,.9],[2200,.42,.95]] as const){
+      const pos=new Float32Array(count*3),data=new Float32Array(count*2);// data: fall speed m/s, swirl phase
+      for(let i=0;i<count;i++){pos.set([center.x+rand(-half,half),rand(0,top),center.z+rand(-half,half)],i*3);data.set([rand(.7,1.5)*(size>.3?1.2:1),rand(0,Math.PI*2)],i*2);}
+      const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.BufferAttribute(pos,3));
+      weatherFx.add(new THREE.Points(geometry,new THREE.PointsMaterial({color:'#ffffff',size,map:flakeTexture,transparent:true,opacity,depthWrite:false,alphaTest:.02})));flakeData.push(data);
+    }
+    weatherFx.traverse(o=>{o.frustumCulled=false;});scene.add(weatherFx);if(!frame)frame=requestAnimationFrame(tick);
   }
   function tick(now:number){
     frame=0;if(disposed||!weatherFx)return;if(!active){frame=requestAnimationFrame(tick);return;}
-    const dt=Math.min(.05,(now-(last||now))/1000),attr=weatherFx.geometry.getAttribute('position') as THREE.BufferAttribute,a=attr.array as Float32Array,rain=weatherKind==='rain',step=rain?6:3,fall=(rain?18:1.1)*dt,{min,max}=weatherBox;last=now;
-    for(let i=0;i<a.length;i+=step){a[i+1]-=fall;if(rain){a[i+4]-=fall;a[i]-=fall*.16;a[i+3]-=fall*.16;}else{a[i]+=Math.sin(now/900+i)*.006;}if(a[i+1]<0){const y=max.y;a[i+1]=y;if(rain)a[i+4]=y+1.1;}if(a[i]<min.x||a[i]>max.x){a[i]=min.x+Math.random()*(max.x-min.x);if(rain)a[i+3]=a[i]+.18;}}// rain falls along its wind slant
-    attr.needsUpdate=true;draw();frame=requestAnimationFrame(tick);
+    const dt=Math.min(.05,(now-(last||now))/1000),{min,max}=weatherBox,t=now/1000;last=now;
+    weatherFx.children.forEach((fx,k)=>{
+      const attr=(fx as THREE.Points).geometry.getAttribute('position') as THREE.BufferAttribute,a=attr.array as Float32Array;
+      if(weatherKind==='rain'){const fall=18*dt;for(let i=0;i<a.length;i+=6){a[i+1]-=fall;a[i+4]-=fall;a[i]-=fall*.16;a[i+3]-=fall*.16;if(a[i+1]<0){a[i+1]=max.y;a[i+4]=max.y+1.1;}if(a[i]<min.x){a[i]=min.x+Math.random()*(max.x-min.x);a[i+3]=a[i]+.18;}}}// rain falls along its wind slant
+      else{const d=flakeData[k],gust=.35+.25*Math.sin(t*.4);for(let i=0,j=0;i<a.length;i+=3,j+=2){const sp=d[j],ph=d[j+1];a[i+1]-=sp*dt;a[i]+=(gust+Math.sin(t*1.3+ph)*.45)*dt;a[i+2]+=Math.cos(t*1.1+ph*1.7)*.35*dt;
+        if(a[i+1]<0)a[i+1]+=max.y;if(a[i]>max.x)a[i]-=max.x-min.x;if(a[i+2]<min.z)a[i+2]+=max.z-min.z;else if(a[i+2]>max.z)a[i+2]-=max.z-min.z;}}
+      attr.needsUpdate=true;});
+    draw();frame=requestAnimationFrame(tick);
   }
   const contextGroup=new THREE.Group();scene.add(contextGroup);let contextActive=false,contextReady:Promise<void>=Promise.resolve();
   const land=new THREE.Mesh(new THREE.CircleGeometry(1,72),new THREE.MeshStandardMaterial({color:'#9aae86',roughness:1}));land.userData.ground=true;land.rotation.x=-Math.PI/2;land.receiveShadow=true;scene.add(land);
@@ -75,10 +90,11 @@ export function createViewer(container:HTMLElement,onFailure:()=>void){
   function draw(){
     if(!plain&&mode!=='interior'&&mode!=='walk'){renderer.render(scene,camera);return;}// the interior always uses the landing's white model with orange accents
     const swapped:[THREE.Mesh,THREE.Material|THREE.Material[]][]=[],bg=scene.background,fog=scene.fog;
-    scene.traverse(o=>{const m=o as THREE.Mesh;if(!m.material||o===weatherFx)return;swapped.push([m,m.material]);m.material=Array.isArray(m.material)?m.material.map(x=>plainFor(x,o)):plainFor(m.material,o);});
+    scene.traverse(o=>{const m=o as THREE.Mesh;if(!m.material||o.parent===weatherFx)return;swapped.push([m,m.material]);m.material=Array.isArray(m.material)?m.material.map(x=>plainFor(x,o)):plainFor(m.material,o);});
+    const snowMats=weatherKind==='snow'&&weatherFx?weatherFx.children.map(c=>(c as THREE.Points).material as THREE.PointsMaterial):[];snowMats.forEach(m=>m.color.set('#8fa3c4'));
     scene.background=plainSky;if(fog instanceof THREE.Fog){plainFog.near=fog.near*2;plainFog.far=fog.far*2;}scene.fog=plainFog;renderer.toneMappingExposure=1.5;// ACES greys a white surface; lift it back to paper
     renderer.render(scene,camera);
-    for(const [m,material] of swapped)m.material=material;scene.background=bg;scene.fog=fog;renderer.toneMappingExposure=1.1;
+        snowMats.forEach(m=>m.color.set('#ffffff'));for(const [m,material] of swapped)m.material=material;scene.background=bg;scene.fog=fog;renderer.toneMappingExposure=1.1;
   }
   const render=()=>{if(active&&!disposed)draw();};
   controls.addEventListener('change',render);
@@ -202,7 +218,7 @@ export function createViewer(container:HTMLElement,onFailure:()=>void){
   window.addEventListener('keydown',keyDown);window.addEventListener('keyup',keyUp);window.addEventListener('blur',()=>keys.clear());
   let contextSeason='summer',lastPlot:{x:number;y:number}[]=[];
   function update(project:Scene,original=false,exteriorFor:(item:Scene['items'][number])=>CatalogExterior|undefined=()=>undefined){
-    contextSeason=project.environment.season;lastPlot=project.plot;
+    contextSeason=project.environment.season;lastPlot=project.plot;seasonCanopy();
     const next=JSON.stringify([project.plot,project.plotHoles,project.plotParts,project.terrain,project.items,project.fences,project.environment,project.coordinates,original,project.items.map(i=>!!exteriorFor(i))]);if(next===signature){render();return;}signature=next;
     disposeObject(content);
     if(validRing(project.plot))for(const [outer,...holes] of parcelPolygons(project)){
@@ -230,11 +246,12 @@ export function createViewer(container:HTMLElement,onFailure:()=>void){
     center=bounds.getCenter(new THREE.Vector3());extent=Math.max(size.x,size.z,20);controls.maxDistance=extent*3;// ponytail: zoom-out stops a few parcel widths away, the surroundings tile ends soon after
     const range=extent,env=project.environment,origin=project.coordinates.projected?.origin;
     const [lon,lat]=origin?geographicPoint([origin.x,origin.y]):[env.longitude,env.latitude];
-    const position=sunPosition(env.date,lat,lon);sun.target.position.copy(center);sun.position.copy(center).add(new THREE.Vector3(position.direction.x,position.direction.y,position.direction.z).multiplyScalar(range*2));sun.intensity=position.daylight?({clear:3,clouds:1,rain:.45,snow:1.3}[env.weather]??3):0;ambient.intensity=position.daylight?(env.weather==='rain'?.75:1.15):.18;
-    renderer.setClearColor(position.daylight?'#dce4e7':'#15212f');scene.background=!position.daylight?nightSky:({clear:daySky,clouds:greySky,rain:rainSky,snow:snowSky}[env.weather]??greySky);setWeather(env.weather,center,range);
+    const weather=env.weather==='snow'&&env.season!=='winter'?'clouds':env.weather;// snow falls only in winter; older projects may pair it with another season
+    const position=sunPosition(env.date,lat,lon);sun.target.position.copy(center);sun.position.copy(center).add(new THREE.Vector3(position.direction.x,position.direction.y,position.direction.z).multiplyScalar(range*2));sun.intensity=position.daylight?({clear:3,clouds:1,rain:.45,snow:1.3}[weather]??3):0;ambient.intensity=position.daylight?(weather==='rain'?.75:1.15):.18;
+    renderer.setClearColor(position.daylight?'#dce4e7':'#15212f');scene.background=!position.daylight?nightSky:({clear:daySky,clouds:greySky,rain:rainSky,snow:snowSky}[weather]??greySky);setWeather(weather,center,range);
     // Weather reads at a glance: rain darkens and wets the ground under a low sky, snow whitens it, clouds flatten the light.
-    scene.fog=env.weather==='clear'?new THREE.Fog(position.daylight?'#e8f2ff':'#1b2838',range*7,range*16):new THREE.Fog({clear:'#c3cacd',clouds:'#c3cacd',rain:'#8d979d',snow:'#e6ebee'}[env.weather]??'#c3cacd',range*1.2,range*(env.weather==='clouds'?6:3.2));
-    const weatherGround=(c:THREE.Color)=>env.weather==='rain'?c.multiplyScalar(.68):env.weather==='snow'?c.lerp(new THREE.Color('#f3f6f8'),.8):c;
+    scene.fog=weather==='clear'?new THREE.Fog(position.daylight?'#e8f2ff':'#1b2838',range*7,range*16):new THREE.Fog({clear:'#c3cacd',clouds:'#c3cacd',rain:'#8d979d',snow:'#e6ebee'}[weather]??'#c3cacd',range*1.2,range*(weather==='clouds'?6:3.2));
+    const weatherGround=(c:THREE.Color)=>weather==='rain'?c.multiplyScalar(.68):weather==='snow'?c.lerp(new THREE.Color('#f3f6f8'),.8):c;
     content.traverse(o=>{if(o.userData.parcelGround)weatherGround(((o as THREE.Mesh).material as THREE.MeshStandardMaterial).color.set(seasonalGround[env.season]));});
     land.scale.setScalar(range*18);land.position.set(center.x,-0.08,center.z);weatherGround((land.material as THREE.MeshStandardMaterial).color.set(seasonalGround[env.season]).lerp(new THREE.Color('#bfe3b0'),.45));
     Object.assign(sun.shadow.camera,{left:-range,right:range,top:range,bottom:-range,near:0.1,far:range*5});sun.shadow.camera.updateProjectionMatrix();
@@ -242,12 +259,23 @@ export function createViewer(container:HTMLElement,onFailure:()=>void){
     return content.children.some(c=>c.userData.approximateRoof);
   }
   const roofMat=new THREE.MeshStandardMaterial({color:'#8d8a83',roughness:.9});
+  // Neighbourhood trees are rebuilt when the season changes (bare and snowy in winter); the spots come from the orthophoto once.
+  let canopySpots:TreeSpot[]=[],canopySeason='',canopy:THREE.Group|null=null;
+  let contextGround:THREE.Mesh|null=null;
+  function seasonCanopy(){
+    // Winter lays snow over the aerial photo and the neighbours' roofs (both textured from the summer orthophoto).
+    const winter=contextSeason==='winter';
+    for(const [m,k] of [[contextGround?.material as THREE.MeshStandardMaterial|undefined,.32],[roofMat,.5]] as const)if(m){m.emissive.set(winter?'#eef2f5':'#000000');m.emissiveIntensity=winter?k:1;}
+    if(!contextActive||!canopySpots.length||canopySeason===contextSeason)return;
+    if(canopy){canopy.removeFromParent();disposeObject(canopy);}
+    canopySeason=contextSeason;canopy=canopyTrees(canopySpots,contextSeason,'#6d8cf7');contextGroup.add(canopy);
+  }
   /** Trees where the orthophoto shows dark-green canopy outside the parcel and buildings (estimated, one per 4 m cell). */
   function addCanopyTrees(image:CanvasImageSource,ctx:SceneContext){
     const size=256,c=document.createElement('canvas');c.width=c.height=size;const g=c.getContext('2d',{willReadFrequently:true});if(!g)return;
     try{g.drawImage(image,0,0,size,size);}catch{return;}
     let data:Uint8ClampedArray;try{data=g.getImageData(0,0,size,size).data;}catch{return;}// tainted canvas: skip trees
-    const cell=ctx.half*2/size,x0=ctx.center.x-ctx.half,y0=ctx.center.y-ctx.half,taken=new Set<string>(),spots:{x:number;y:number;s:number}[]=[];
+    const cell=ctx.half*2/size,x0=ctx.center.x-ctx.half,y0=ctx.center.y-ctx.half,taken=new Set<string>(),spots:TreeSpot[]=[];
     const rings=ctx.buildings.map(b=>b.ring),plot=lastPlot;
     for(let py=1;py<size-1;py+=2)for(let px=1;px<size-1;px+=2){
       const i=(py*size+px)*4,r=data[i],gr=data[i+1],b=data[i+2],lum=(r+gr+b)/3;
@@ -257,19 +285,14 @@ export function createViewer(container:HTMLElement,onFailure:()=>void){
       taken.add(key);spots.push({...p,s:.75+((px*7+py*13)%10)/20});if(spots.length>=450)break;
     }
     if(!spots.length)return;
-    const crownColor={spring:'#6b9846',summer:'#4b7536',autumn:'#b57138',winter:'#6d6a5c'}[contextSeason]??'#4b7536';
-    const crown=new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1,1),new THREE.MeshStandardMaterial({color:crownColor,roughness:.95,flatShading:true}),spots.length);
-    const trunk=new THREE.InstancedMesh(new THREE.CylinderGeometry(.12,.18,1,6),new THREE.MeshStandardMaterial({color:'#5b4632',roughness:1}),spots.length);
-    const m=new THREE.Matrix4(),q=new THREE.Quaternion(),v=new THREE.Vector3();
-    spots.forEach((t,i)=>{const h=5.5*t.s+2;m.compose(v.set(t.x,h-1.6*t.s,t.y),q,new THREE.Vector3(2.1*t.s,2.4*t.s,2.1*t.s));crown.setMatrixAt(i,m);m.compose(v.set(t.x,(h-2*t.s)/2,t.y),q,new THREE.Vector3(1,h-2*t.s,1));trunk.setMatrixAt(i,m);});
-    crown.castShadow=trunk.castShadow=true;crown.userData.canopy=trunk.userData.canopy=true;crown.userData.plainColour='#6d8cf7';contextGroup.add(crown,trunk);
+    canopySpots=spots;canopySeason='';seasonCanopy();
   }
   function setContext(ctx:SceneContext|null){
-    disposeObject(contextGroup);contextActive=!!ctx;
+    disposeObject(contextGroup);contextActive=!!ctx;canopySpots=[];canopy=null;contextGround=null;
     content.traverse(o=>{if(o.userData.parcelGround){const m=(o as THREE.Mesh).material as THREE.MeshStandardMaterial;m.opacity=ctx?.3:1;m.depthWrite=!ctx;}});
     if(!ctx){render();return;}
     const plane=new THREE.Mesh(new THREE.PlaneGeometry(ctx.half*2,ctx.half*2),new THREE.MeshStandardMaterial({color:'#ffffff',roughness:1}));
-    plane.rotation.x=-Math.PI/2;plane.position.set(ctx.center.x,-0.04,ctx.center.y);plane.receiveShadow=plane.userData.ground=true;contextGroup.add(plane);
+    contextGround=plane;seasonCanopy();plane.rotation.x=-Math.PI/2;plane.position.set(ctx.center.x,-0.04,ctx.center.y);plane.receiveShadow=plane.userData.ground=true;contextGroup.add(plane);
     contextReady=new Promise<void>(done=>new THREE.TextureLoader().setCrossOrigin('anonymous').load(ctx.ortho,texture=>{if(disposed||!plane.parent){texture.dispose();done();return;}texture.colorSpace=THREE.SRGBColorSpace;texture.anisotropy=renderer.capabilities.getMaxAnisotropy();const m=plane.material as THREE.MeshStandardMaterial;m.map=texture;m.needsUpdate=true;roofMat.map=texture;roofMat.color.set('#ffffff');roofMat.needsUpdate=true;addCanopyTrees(texture.image as CanvasImageSource,ctx);render();done();},undefined,()=>{(plane.material as THREE.MeshStandardMaterial).color.set('#b9c2ad');render();done();}));
     // Neighbours: roofs show the orthophoto projected from above; walls get plaster with window rows in varied tones.
     const span=ctx.half*2,x0=ctx.center.x-ctx.half,y0=ctx.center.y-ctx.half;

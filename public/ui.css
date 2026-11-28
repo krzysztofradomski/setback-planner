@@ -4520,3 +4520,6 @@ body,
  .app.workspace.inspector-collapsed.has-selection:not(.journey-intro):not(.journey-discovery){grid-template-columns:0 340px minmax(0,1fr) 0}
  .app.workspace.rail-collapsed.inspector-collapsed.has-selection:not(.journey-intro):not(.journey-discovery){grid-template-columns:0 0 minmax(0,1fr) 0}
 }
+
+/* Snow only in winter: the weather option is disabled in other seasons. */
+.workspace .env-seg button:disabled{opacity:.38;cursor:not-allowed}

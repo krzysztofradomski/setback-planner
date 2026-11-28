@@ -1,18 +1,14 @@
 import * as T from 'three';
 import { objectLibrary } from '../core/objects.ts';
 import type { SceneItem } from '../core/scene.ts';
+import { gardenTree, gardenShrub } from './trees.ts';
 export function outdoorModel(item:SceneItem,season='summer'){
  const spec=objectLibrary[item.kind!],g=new T.Group(),w=item.w,d=item.d,h=item.architecture.height;
  const box=(width:number,height:number,depth:number,x:number,y:number,z:number,color:string,opacity=1)=>{const m=new T.Mesh(new T.BoxGeometry(width,height,depth),new T.MeshStandardMaterial({color,roughness:.85,transparent:opacity<1,opacity}));m.position.set(x,y,z);m.castShadow=true;m.receiveShadow=true;g.add(m);return m;};
  const foliage=item.kind==='evergreen'?spec.color:season==='autumn'?'#b57636':season==='spring'?'#91b75d':season==='winter'?'#b3b7ad':spec.color;
  if(spec.render==='tree'||spec.render==='shrub'){
-  const growth=.35+.65*item.outdoor.maturity,height=spec.render==='tree'?h*growth:h;
-  if(spec.render==='tree')box(w*.09,height*.65,d*.09,0,height*.325,0,'#766045');
-  if(season!=='winter'||item.kind==='evergreen'||spec.render==='shrub'){
-   const mesh=new T.Mesh(item.kind==='evergreen'?new T.ConeGeometry(w*.5,height*.85,10):new T.SphereGeometry(1,12,8),new T.MeshStandardMaterial({color:foliage,roughness:1}));
-   if(item.kind!=='evergreen')mesh.scale.set(w*.5*growth,height*.4,d*.5*growth);
-   mesh.position.y=spec.render==='tree'?height*.65:height*.5;mesh.castShadow=true;g.add(mesh);
-  }
+  const growth=.35+.65*item.outdoor.maturity;
+  g.add(spec.render==='tree'?gardenTree(h*growth,Math.max(w,d)*growth,season,item.kind==='evergreen',foliage):gardenShrub(h,w,d,season,foliage));
  }else if(spec.render==='carport'){
   // Flat-roof carport as in the Udana Budowa renders: white slab and piers, solid outer wall, timber slat screen at the back.
   // ponytail: the outer wall is on local −x (left of a house facing +y), where catalogue carports sit; mirror via rotation otherwise.
