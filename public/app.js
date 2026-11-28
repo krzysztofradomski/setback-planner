@@ -177,13 +177,19 @@ import { track, record, setSource } from './core/funnel.ts';
     for(const id of enabledCatalogs){try{const c=await loadCatalog(id);for(const m of c.models)models.push({c:c.id,m:m.id,area:m.footprint.width*m.footprint.depth});}catch{/* catalogue offline */}}
     models.sort((a,b)=>b.area-a.area);
     const fits=[];for(const x of models)fits.push({...x,fit:await designFit(x.c,x.m,base)});
-    const wanted=new URLSearchParams(location.search).get('dom'),named=fits.find(x=>x.m===wanted&&(x.fit==='yes'||x.fit==='alone'));
-    if(wanted&&!named&&fits.some(x=>x.m===wanted))toast(bi('The design from the link does not fit this plot; showing the largest one that does.','Projekt z linku nie mieści się na tej działce; pokazuję największy, który się mieści.'));
+    // A design from the link wins; otherwise DE 135 is the default; the largest design that fits is the fallback.
+    const linked=new URLSearchParams(location.search).get('dom'),wanted=linked||'de-135',named=fits.find(x=>x.m===wanted&&(x.fit==='yes'||x.fit==='alone'));
+    if(linked&&!named&&fits.some(x=>x.m===linked))toast(bi('The design from the link does not fit this plot; showing the largest one that does.','Projekt z linku nie mieści się na tej działce; pokazuję największy, który się mieści.'));
     const pick=named??fits.find(x=>x.fit==='yes')??fits.find(x=>x.fit==='alone');
     if(state.items.some(i=>i.type==='house'))return;// the visitor picked one meanwhile
     if(!pick){toast(bi('No catalogue design fits this plot with the setbacks.','Żaden projekt z katalogu nie mieści się na tej działce z zachowaniem odległości.'));return;}
     for(let i=0;i<30&&!document.querySelector(`[data-place-catalog="${pick.c}"][data-model="${pick.m}"]`);i++)await new Promise(r=>setTimeout(r,100));
     const auto=document.querySelector(`[data-place-catalog="${pick.c}"][data-model="${pick.m}"]`);if(auto){auto.dataset.auto='1';auto.click();}
+  }
+  /** The example's placeholder house and garage give way to the default catalogue design (DE 135 with its carport). */
+  function exampleHouse(){
+    if(state.items.some(i=>i.catalog))return;
+    state={...state,items:state.items.filter(i=>i.id!=='o1'&&i.id!=='o2')};selected=null;buildPanel();render();void autoPlaceHouse();
   }
   function updateFitBadges(){
     const key=JSON.stringify([state.plot,state.plotHoles,state.items.filter(i=>i.type!=='house'&&!i.attachedTo).map(i=>[i.x,i.y,i.w,i.d,i.rot])]);
@@ -1373,7 +1379,7 @@ import { track, record, setSource } from './core/funnel.ts';
     if (!resetArmed){ resetArmed = true; b.textContent = t('resetConfirm'); resetT = setTimeout(() => { resetArmed = false; b.textContent = t('resetExample'); }, 3000); return; }
     clearTimeout(resetT); resetArmed = false; b.textContent = t('resetExample');
     snapshot(); state = exampleScene(); persistencePaused = false; $('#project-warning').hidden = true;
-    uid = 3; selected = 'o1'; buildCorners(); buildPanel(); fit(); render(); toast(t('exampleRestored'));
+    uid = 3; selected = 'o1'; buildCorners(); buildPanel(); fit(); render(); toast(t('exampleRestored')); exampleHouse();
   };
   $('#t-undo').onclick = undo; $('#t-redo').onclick = redo;
   $('#t-in').onclick = () => zoomAt(svg.clientWidth/2, svg.clientHeight/2, 1.25);
@@ -1430,7 +1436,7 @@ import { track, record, setSource } from './core/funnel.ts';
   const review=document.createElement('section');review.id='review-layout';document.querySelector('[data-panel=project]').prepend(review);
   function renderLayoutReview(){const data=compute();renderReview(review,{scene:state,language:lang,checks:state.items.map(i=>({id:i.id,...data.res.get(i.id)})),selectedId:selected,onShowPlan:id=>{if(id){selected=id;buildPanel();}setStageMode('2d');fit();render();workspace.activate('houses');if(matchMedia('(max-width:1000px)').matches)document.querySelector('.library-close').click();},onReport:()=>$('#b-report').click(),onSources:()=>{workspace.activate('parcel');document.querySelector('.journey-topics').scrollIntoView({block:'start'});}});}
   async function journeyMap(point){await $('#view-map').onclick();if(!parcelMap||!mapActive)throw new Error('Map unavailable');await parcelMap.ready;$('#map-cadastre').checked=true;parcelMap.setCadastre(true);if(point)parcelMap.focusLocation(point.longitude,point.latitude,point.label);}
-  journey=mountParcelJourney({container:parcelPanel,stage:$('.stage'),fresh:freshVisit,language:()=>lang,getScene:()=>state,onIntroEnd:()=>{entryPending=false;requestAnimationFrame(()=>{fit();renderSheet();});},onExploreExample:()=>{freshScene=false;entryPending=false;},
+  journey=mountParcelJourney({container:parcelPanel,stage:$('.stage'),fresh:freshVisit,language:()=>lang,getScene:()=>state,onIntroEnd:()=>{entryPending=false;requestAnimationFrame(()=>{fit();renderSheet();});},onExploreExample:()=>{freshScene=false;entryPending=false;exampleHouse();},
     lookupId:async id=>(await import('./core/uldk.ts')).lookupParcel(id),lookupAt:async(longitude,latitude)=>(await import('./core/uldk.ts')).lookupParcelAt(longitude,latitude),
     showMap:journeyMap,showPreview:parcel=>{if(parcelMap){parcelMap.clearLocation();parcelMap.update(parcel?parseScene({...state,...parcel,items:[],terrain:undefined}):state);if(parcel)parcelMap.fitProject();}},
     applyParcel:parcel=>{entryPending=false;funnelStep('parcel');const next=parseScene({...state,...parcel,items:freshScene?[]:state.items,terrain:undefined});next.items=fitItemsToParcel(next);next.fences=next.fences.filter(f=>f.id!==BOUNDARY_FENCE_ID);{const f=boundaryFence(next.plot,facingEdge(next.plot,next.items.find(x=>x.type==='house')),bi('Boundary fence','Ogrodzenie działki'));if(f&&next.fences.length<12)next.fences.unshift(f);}applyPlan(next,t('planLoaded'));void gateToStreet();void ensureStreet();freshScene=false;setStageMode('2d');fit();render();if(!state.items.some(i=>i.type==='house'))void autoPlaceHouse();requestAnimationFrame(()=>{fit();renderSheet();});},activate:tab=>workspace.activate(tab),

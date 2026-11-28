@@ -4435,6 +4435,32 @@ body,
 @keyframes wd-roof-f{from{opacity:0;transform:translateZ(calc(var(--h) + 140px)) rotateX(calc(var(--p) * -1))}40%{opacity:1}}
 @keyframes wd-roof-b{from{opacity:0;transform:translateZ(calc(var(--h) + 140px)) rotateX(var(--p))}40%{opacity:1}}
 @keyframes wd-tree{from{transform:scale(0)}}
+/* Shrubs: low two-plane bushes like the trees. The car: two boxes; it rolls in from the street and settles with a spring. */
+.wd-shrub{position:absolute;width:16px;height:16px;margin:-8px 0 0 -8px;border-radius:50%;background:radial-gradient(#8fb282 0 5px,#2d3a3426 6px,transparent 75%);transform-style:preserve-3d}
+.wd-shrub::before,.wd-shrub::after{content:'';position:absolute;left:-3px;bottom:7px;width:20px;height:14px;transform-origin:50% 100%;transform:rotateX(-90deg);background:radial-gradient(ellipse 10px 9px at 50% 70%,#a9c79a 0 7px,#8fb282 8px 9px,transparent 10px)}
+.wd-shrub::after{transform:rotateZ(90deg) rotateX(-90deg)}
+.wd-car{transform-style:preserve-3d}
+.wd-car::before{transform:translate(6px,8px);filter:blur(5px);border-radius:10px}
+.wd-car>i{background:#d9483b}
+.wd-car>.wf,.wd-car>.wb{background:#b83a2f}
+.wd-car>.rt{background:#e85a4c;box-shadow:none;border-radius:4px}
+.wd-cab{transform:translateZ(12px)}
+.wd-cab::before{display:none}
+.wd-cab>i{background:#cfdcf7}
+.wd-cab>.rt{background:#d9483b;box-shadow:none;border-radius:3px}
+@media (prefers-reduced-motion:no-preference){
+ .wd-shrub{animation:wd-tree .5s cubic-bezier(.2,1.6,.4,1) var(--t) both}
+ .wd-car{animation:wd-car-in 2.6s linear 4.1s both}
+}
+/* Drives forward (−y), overshoots, rocks back and settles; the nose dips under braking (rotateX). */
+@keyframes wd-car-in{
+ 0%{opacity:0;transform:translateY(250px)}
+ 6%{opacity:1;transform:translateY(232px);animation-timing-function:cubic-bezier(.35,.1,.55,1)}
+ 58%{animation-timing-function:ease-in-out;transform:translateY(-6px) rotateX(-5deg)}
+ 70%{animation-timing-function:ease-in-out;transform:translateY(3px) rotateX(3deg)}
+ 80%{animation-timing-function:ease-in-out;transform:translateY(-1.5px) rotateX(-1.5deg)}
+ 90%{animation-timing-function:ease-in-out;transform:translateY(.5px) rotateX(.5deg)}
+ 100%{opacity:1;transform:none}}
 
 /* First-person walk-through overlay in the 3D view */
 .walk-hud{position:absolute;inset:0;pointer-events:none;z-index:5;font:500 13px var(--f-ui,system-ui)}

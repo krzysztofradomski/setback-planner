@@ -207,8 +207,12 @@ export function mountParcelJourney(o: Options) {
     '<div class="wd-box wd-heat-pump wd-extra" style="left:188px;top:152px;--w:26px;--d:12px;--h:23px;--r:0px;--lift:0px;--reveal:3.9s"><i class="wf"></i><i class="wb"></i><i class="wl"></i><i class="wr"></i><i class="rt"></i></div></div>' +
     '<div class="wd-box wd-carport3d wd-extra" style="left:94px;top:166px;--w:74px;--d:114px;--h:46px;--r:0px;--lift:0px;--reveal:3.2s"><i class="rt"></i>' +
     [[2,2],[66,2],[2,106],[66,106]].map(([x,y])=>'<div class="wd-box wd-pier" style="left:'+x+'px;top:'+y+'px;--w:6px;--d:6px;--h:46px;--r:0px"><i class="wf"></i><i class="wb"></i><i class="wl"></i><i class="wr"></i></div>').join('') + '</div>' +
-    // Trees pop up around the plot while the camera swings in (--t delay, --k size).
-    [[88,92,1.5,1],[505,64,1.62,.8],[478,178,1.74,1.15],[528,336,1.86,.9],[250,384,1.98,1.05],[108,372,2.1,.85]].map(([x,y,t,k])=>'<i class="wd-tree" style="left:'+x+'px;top:'+y+'px;--t:'+t+'s;--k:'+k+'"></i>').join('') +
+    // Trees and shrubs pop up around the plot while the camera swings in (--t delay, --k size); the driveway in front of the carport stays clear.
+    [[88,92,1.5,1],[505,64,1.62,.8],[330,74,1.68,.8],[478,178,1.74,1.15],[528,336,1.86,.9],[250,384,1.98,1.05],[60,250,2.04,.75],[458,384,2.1,.85]].map(([x,y,t,k])=>'<i class="wd-tree" style="left:'+x+'px;top:'+y+'px;--t:'+t+'s;--k:'+k+'"></i>').join('') +
+    [[200,106,1.8],[262,102,1.86],[424,140,1.92],[426,262,1.98],[500,250,2.04],[440,330,2.1],[70,176,2.16],[62,330,2.22],[212,368,2.28],[296,372,2.34]].map(([x,y,t])=>'<i class="wd-shrub" style="left:'+x+'px;top:'+y+'px;--t:'+t+'s"></i>').join('') +
+    // A car drives in from the street and parks under the carport with a springy stop.
+    '<div class="wd-box wd-car" style="left:113px;top:192px;--w:36px;--d:64px;--h:12px;--r:0px"><i class="wf"></i><i class="wb"></i><i class="wl"></i><i class="wr"></i><i class="rt"></i>' +
+    '<div class="wd-box wd-cab" style="left:3px;top:18px;--w:30px;--d:30px;--h:10px;--r:0px"><i class="wf"></i><i class="wb"></i><i class="wl"></i><i class="wr"></i><i class="rt"></i></div></div>' +
     "</div></figure>";
   o.stage.append(welcome);
   let figure=welcome.querySelector<HTMLElement>('.welcome-drawing')!;
