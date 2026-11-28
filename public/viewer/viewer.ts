@@ -35,7 +35,7 @@ export function createViewer(container:HTMLElement,onFailure:()=>void){
   const scene=new THREE.Scene(),content=new THREE.Group();scene.add(content);
   // Sky gradient and a neutral meadow around the parcel so the plot sits in a landscape, fading into the horizon fog.
   const sky=(top:string,horizon:string)=>{const c=document.createElement('canvas');c.width=2;c.height=256;const g=c.getContext('2d');if(g){const grad=g.createLinearGradient(0,0,0,256);grad.addColorStop(0,top);grad.addColorStop(1,horizon);g.fillStyle=grad;g.fillRect(0,0,2,256);}const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;return t;};
-  const daySky=sky('#5ea8ff','#e8f2ff'),nightSky=sky('#070d16','#1b2838'),greySky=sky('#7f8b95','#cdd3d6'),rainSky=sky('#4a5560','#8d979d'),snowSky=sky('#aab4bd','#eef1f3'),duskSky=sky('#3a4677','#f2a36e');
+  const daySky=sky('#5ea8ff','#e8f2ff'),nightSky=sky('#070d16','#1b2838'),greySky=sky('#8794a0','#d9dee2'),rainSky=sky('#4a5560','#8d979d'),snowSky=sky('#aab4bd','#eef1f3'),duskSky=sky('#3a4677','#f2a36e');
   // Night: stars on a dome (clear nights only), lit windows and lamps; dusk and dawn (sun within 6° of the horizon) get a warm sky.
   let phase:'day'|'dusk'|'night'='day',baseExposure=1.1;
   const stars=(()=>{const n=1600,p=new Float32Array(n*3);for(let i=0;i<n;i++){const a=Math.random()*Math.PI*2,y=.08+Math.random()*.92,r=Math.sqrt(1-y*y);p.set([Math.cos(a)*r,y,Math.sin(a)*r],i*3);}const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(p,3));const m=new THREE.Points(g,new THREE.PointsMaterial({color:'#eef3ff',size:1.6,sizeAttenuation:false,fog:false,transparent:true,opacity:.85,depthWrite:false}));m.visible=false;m.frustumCulled=false;return m;})();
@@ -67,10 +67,32 @@ export function createViewer(container:HTMLElement,onFailure:()=>void){
     }
     weatherFx.traverse(o=>{o.frustumCulled=false;});scene.add(weatherFx);if(!frame)frame=requestAnimationFrame(tick);
   }
+  // Clouds: soft billboard puffs drifting in a ring around the parcel (kept off the plot so the plan stays visible),
+  // and on overcast days soft cloud shadows sliding across the ground. Darker for rain, pale for snow, warm at dusk.
+  let cloudFx:THREE.Group|null=null;const cloudBox={cx:0,cz:0,ring:1,shade:1};
+  const puffTextures=[0,1,2].map(seed=>{const c=document.createElement('canvas');c.width=256;c.height=128;const g=c.getContext('2d');let r=seed*97+11;const rnd=()=>(r=(r*16807)%2147483647)/2147483647;
+    if(g){for(let i=0;i<14;i++){const x=40+rnd()*176,y=58+rnd()*34-Math.abs(x-128)*.12,rad=22+rnd()*30,gr=g.createRadialGradient(x,y,0,x,y,rad);gr.addColorStop(0,'rgba(255,255,255,.95)');gr.addColorStop(.6,'rgba(255,255,255,.55)');gr.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=gr;g.fillRect(0,0,256,128);}
+      g.globalCompositeOperation='source-atop';const shade=g.createLinearGradient(0,40,0,128);shade.addColorStop(0,'rgba(255,255,255,0)');shade.addColorStop(1,'rgba(150,160,175,.55)');g.fillStyle=shade;g.fillRect(0,0,256,128);}
+    const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;return t;});
+  const cloudShadowTexture=(()=>{const c=document.createElement('canvas');c.width=c.height=128;const g=c.getContext('2d');if(g){for(let i=0;i<6;i++){const x=34+((i*37)%60),y=40+((i*53)%50),rad=26+(i%3)*8,gr=g.createRadialGradient(x,y,0,x,y,rad);gr.addColorStop(0,'rgba(0,0,0,.5)');gr.addColorStop(1,'rgba(0,0,0,0)');g.fillStyle=gr;g.fillRect(0,0,128,128);}}return new THREE.CanvasTexture(c);})();
+  function setClouds(kind:string,center:THREE.Vector3,range:number,phaseNow:string){
+    if(cloudFx){scene.remove(cloudFx);cloudFx.traverse(o=>{const m=o as THREE.Mesh;if(m.material)(m.material as THREE.Material).dispose();if(m.geometry)m.geometry.dispose();});cloudFx=null;}
+    if(kind==='clear'||phaseNow==='night')return;
+    const rand=(a:number,b:number)=>a+Math.random()*(b-a),tint=phaseNow==='dusk'?'#f2c3a6':{clouds:'#ffffff',rain:'#8c959e',snow:'#e9edf0'}[kind]??'#ffffff';
+    cloudFx=new THREE.Group();Object.assign(cloudBox,{cx:center.x,cz:center.z,ring:range*3.6});
+    for(let i=0;i<(kind==='clouds'?24:32);i++){
+      const a=rand(0,Math.PI*2),dist=range*rand(1.4,3.4),w=range*rand(.6,1.1),puff=new THREE.Sprite(new THREE.SpriteMaterial({map:puffTextures[i%3],color:tint,transparent:true,opacity:kind==='clouds'?.92:.97,depthWrite:false,fog:false}));// in the sky, so the ground haze must not wash them out
+      puff.scale.set(w,w*.5,1);puff.position.set(center.x+Math.cos(a)*dist,range*rand(.3,.6)+10,center.z+Math.sin(a)*dist);puff.userData.colour=tint;puff.userData.speed=rand(.6,1.2);cloudFx.add(puff);}
+    if(kind==='clouds'&&phaseNow==='day')for(let i=0;i<7;i++){// shadows only under broken cloud in daylight; rain and snow light is already flat
+      const sh=new THREE.Mesh(new THREE.PlaneGeometry(1,1),new THREE.MeshBasicMaterial({map:cloudShadowTexture,transparent:true,opacity:.55,depthWrite:false}));
+      const sz=range*rand(.5,.9);sh.scale.set(sz,sz*.7,1);sh.rotation.x=-Math.PI/2;sh.position.set(center.x+rand(-1,1)*range*1.6,.09,center.z+rand(-1,1)*range*1.2);sh.userData.speed=rand(1.2,2);sh.userData.shadow=true;sh.renderOrder=1;cloudFx.add(sh);}
+    scene.add(cloudFx);if(!frame)frame=requestAnimationFrame(tick);
+  }
   function tick(now:number){
-    frame=0;if(disposed||!weatherFx)return;if(!active){frame=requestAnimationFrame(tick);return;}
+    frame=0;if(disposed||(!weatherFx&&!cloudFx))return;if(!active){frame=requestAnimationFrame(tick);return;}
     const dt=Math.min(.05,(now-(last||now))/1000),{min,max}=weatherBox,t=now/1000;last=now;
-    weatherFx.children.forEach((fx,k)=>{
+    if(cloudFx)for(const c of cloudFx.children){c.position.x+=c.userData.speed*dt;const lim=c.userData.shadow?cloudBox.ring*.45:cloudBox.ring;if(c.position.x>cloudBox.cx+lim)c.position.x-=lim*2;}// clouds drift east and wrap
+    weatherFx?.children.forEach((fx,k)=>{
       const attr=(fx as THREE.Points).geometry.getAttribute('position') as THREE.BufferAttribute,a=attr.array as Float32Array;
       if(weatherKind==='rain'){const d=flakeData[k];
         if(fx.userData.splash){const r=fx.userData.splash as number,cx=(min.x+max.x)/2,cz=(min.z+max.z)/2;for(let i=0,j=0;i<a.length;i+=3,j+=2){d[j]-=dt;if(d[j]<0){d[j]=.08+Math.random()*.18;a[i]=cx+(Math.random()*2-1)*r;a[i+2]=cz+(Math.random()*2-1)*r;}}}// each splash shows briefly, then pops up elsewhere
@@ -102,11 +124,11 @@ export function createViewer(container:HTMLElement,onFailure:()=>void){
   function draw(){
     if(!plain&&mode!=='interior'&&mode!=='walk'){renderer.render(scene,camera);return;}// the interior always uses the landing's white model with orange accents
     const swapped:[THREE.Mesh,THREE.Material|THREE.Material[]][]=[],bg=scene.background,fog=scene.fog;
-    scene.traverse(o=>{const m=o as THREE.Mesh;if(!m.material||o.parent===weatherFx||o===stars)return;swapped.push([m,m.material]);m.material=Array.isArray(m.material)?m.material.map(x=>plainFor(x,o)):plainFor(m.material,o);});
-    const fxMats=weatherFx?weatherFx.children.map(c=>(c as THREE.Points).material as THREE.PointsMaterial):[];fxMats.forEach(m=>m.color.set('#4f6487'));// white particles vanish on the white model's sky (and its 1.5× exposure lifts pale tints to white)
+    scene.traverse(o=>{const m=o as THREE.Mesh;if(!m.material||o.parent===weatherFx||o.parent===cloudFx||o===stars)return;swapped.push([m,m.material]);m.material=Array.isArray(m.material)?m.material.map(x=>plainFor(x,o)):plainFor(m.material,o);});
+    const fxMats=weatherFx?weatherFx.children.map(c=>(c as THREE.Points).material as THREE.PointsMaterial):[];fxMats.forEach(m=>m.color.set('#4f6487'));cloudFx?.children.forEach(c=>{if(c instanceof THREE.Sprite)c.material.color.set('#c3cbd9');});// white particles vanish on the white model's sky (and its 1.5× exposure lifts pale tints to white)
     scene.background=phase==='night'?plainNightSky:phase==='dusk'?plainDuskSky:plainSky;plainFog.color.set(phase==='night'?'#232d47':phase==='dusk'?'#e6cdbd':'#eef1f6');if(fog instanceof THREE.Fog){plainFog.near=fog.near*2;plainFog.far=fog.far*2;}scene.fog=plainFog;renderer.toneMappingExposure=1.5;// ACES greys a white surface; lift it back to paper
     renderer.render(scene,camera);
-        weatherFx?.children.forEach(c=>((c as THREE.Points).material as THREE.PointsMaterial).color.set(c.userData.colour));for(const [m,material] of swapped)m.material=material;scene.background=bg;scene.fog=fog;renderer.toneMappingExposure=baseExposure;
+        weatherFx?.children.forEach(c=>((c as THREE.Points).material as THREE.PointsMaterial).color.set(c.userData.colour));cloudFx?.children.forEach(c=>{if(c instanceof THREE.Sprite)c.material.color.set(c.userData.colour);});for(const [m,material] of swapped)m.material=material;scene.background=bg;scene.fog=fog;renderer.toneMappingExposure=baseExposure;
   }
   const render=()=>{if(active&&!disposed)draw();};
   controls.addEventListener('change',render);
@@ -269,7 +291,7 @@ export function createViewer(container:HTMLElement,onFailure:()=>void){
     ambient.color.set(night?'#3f5486':dusk?'#f1c9a6':'#e6f2ff');ambient.groundColor.set(night?'#141a24':'#6e775f');
     ambient.intensity=night?.3:dusk?.8:weather==='rain'?.75:1.15;
     renderer.setClearColor(night?'#15212f':dusk?'#c9a08e':'#dce4e7');
-    scene.background=night?nightSky:dusk&&(weather==='clear'||weather==='clouds')?duskSky:({clear:daySky,clouds:greySky,rain:rainSky,snow:snowSky}[weather]??greySky);setWeather(weather,center,range);
+    scene.background=night?nightSky:dusk&&(weather==='clear'||weather==='clouds')?duskSky:({clear:daySky,clouds:greySky,rain:rainSky,snow:snowSky}[weather]??greySky);setWeather(weather,center,range);setClouds(weather,center,range,phase);
     stars.visible=night&&weather==='clear';stars.scale.setScalar(range*10);stars.position.set(center.x,0,center.z);
     // Weather reads at a glance: rain darkens and wets the ground under a low sky, snow whitens it, clouds flatten the light. At night every fog goes dark.
     const fogColour=night?(weather==='snow'?'#2a3446':'#141d2b'):dusk&&weather==='clear'?'#d9a98f':weather==='clear'?'#e8f2ff':({clouds:'#c3cacd',rain:'#8d979d',snow:'#e6ebee'}[weather]??'#c3cacd');
