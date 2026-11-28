@@ -6,6 +6,18 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 const BARK = '#5b4632', TWIGS = '#7a6856', SNOW = '#f4f7f9';
 const CROWN: Record<string, string> = { spring: '#6b9846', summer: '#4b7536', autumn: '#b57138', winter: '#4b7536' };
 const CONIFER = '#2f5a3c', CONIFER_WINTER = '#3b5d48';
+const AUTUMN = ['#c0612b', '#d89a32', '#a8452a', '#7f8a3c'];
+/** Stable per-tree choice from its position (a tree keeps its colour as the view changes). */
+const pick = (t: { x: number; y: number }, n: number) => ((Math.round(t.x * 3.1 + t.y * 5.7) % n) + n) % n;
+/** A flat, ragged ring of fallen leaves, radius about 1, lying on the ground. */
+let litter: THREE.BufferGeometry | null = null;
+function litterGeometry() {
+  if (litter) return litter;
+  const shape = new THREE.Shape();
+  for (let i = 0; i <= 24; i++) { const a = i / 24 * Math.PI * 2, r = .75 + .25 * Math.sin(i * 2.7) * Math.cos(i * 1.3); i ? shape.lineTo(Math.cos(a) * r, Math.sin(a) * r) : shape.moveTo(Math.cos(a) * r, Math.sin(a) * r); }
+  litter = new THREE.ShapeGeometry(shape).rotateX(-Math.PI / 2);
+  return litter;
+}
 
 /** Trunk and branches of a bare tree, 1 m tall and about 1 m across, base at y = 0. Built once. */
 let bare: THREE.BufferGeometry | null = null;
@@ -56,6 +68,7 @@ export function gardenTree(h: number, w: number, season: string, evergreen: bool
   add(new THREE.Mesh(new THREE.CylinderGeometry(w * .05, w * .06, h * .65, 6), mat('#766045'))).position.y = h * .325;
   const crown = add(new THREE.Mesh(new THREE.SphereGeometry(1, 12, 8), mat(foliage)));
   crown.scale.set(w * .5, h * .4, w * .5); crown.position.y = h * .65;
+  if (season === 'autumn') { const leaves = new THREE.Mesh(litterGeometry(), mat(foliage, { transparent: true, opacity: .55, depthWrite: false })); leaves.scale.set(w * .7, 1, w * .7); leaves.position.y = .03; g.add(leaves); }
   return g;
 }
 
@@ -90,7 +103,11 @@ export function canopyTrees(spots: TreeSpot[], season: string, accent: string) {
     instanced(bareTreeGeometry(), mat(BARK), leafy, t => [0, 4.4 * t.s, height(t), 4.4 * t.s]);
     instanced(new THREE.IcosahedronGeometry(1, 1), twigMat(), leafy, t => [height(t) - 1.7 * t.s, 2 * t.s, 2.1 * t.s, 2 * t.s]);
   } else {
-    instanced(new THREE.IcosahedronGeometry(1, 1), mat(CROWN[season] ?? CROWN.summer, { flatShading: true }), leafy, t => [height(t) - 1.6 * t.s, 2.1 * t.s, 2.4 * t.s, 2.1 * t.s]);
+    // Autumn mixes rust, amber, red and a few late-green crowns (one instanced mesh per colour, so the white model's
+    // accent still replaces them cleanly), and every tree drops a ring of leaves on the ground.
+    const palette = season === 'autumn' ? AUTUMN : [CROWN[season] ?? CROWN.summer];
+    palette.forEach((colour, k) => instanced(new THREE.IcosahedronGeometry(1, 1), mat(colour, { flatShading: true }), leafy.filter(t => pick(t, palette.length) === k), t => [height(t) - 1.6 * t.s, 2.1 * t.s * (season === 'autumn' ? .92 : 1), 2.4 * t.s, 2.1 * t.s * (season === 'autumn' ? .92 : 1)]));
+    if (season === 'autumn') AUTUMN.forEach((colour, k) => instanced(litterGeometry(), mat(colour, { transparent: true, opacity: .75, depthWrite: false }), leafy.filter(t => pick(t, AUTUMN.length) === k), t => [.05, 3.2 * t.s, 1, 3.2 * t.s], null));
     instanced(new THREE.CylinderGeometry(.12, .18, 1, 6), mat(BARK, { roughness: 1 }), leafy, t => [(height(t) - 2 * t.s) / 2, 1, height(t) - 2 * t.s, 1]);
   }
   // Conifers: trunk plus two stacked cones; in winter a snow cone follows each tier's slope just proud of it.

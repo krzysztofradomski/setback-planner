@@ -46,15 +46,20 @@ export function createViewer(container:HTMLElement,onFailure:()=>void){
     const half=Math.min(range*1.4,120),top=30;weatherBox=new THREE.Box3(new THREE.Vector3(center.x-half,0,center.z-half),new THREE.Vector3(center.x+half,top,center.z+half));
     const rand=(a:number,b:number)=>a+Math.random()*(b-a);weatherFx=new THREE.Group();
     if(kind==='rain'){
-      const count=9000,pos=new Float32Array(count*6);
-      for(let i=0;i<count;i++){const x=center.x+rand(-half,half),y=rand(0,top),z=center.z+rand(-half,half);pos.set([x,y,z,x+.18,y+1.1,z],i*6);}
+      // Streaks of varied length and speed (data: speed m/s, length m), plus splashes that flicker on the ground.
+      const count=8000,pos=new Float32Array(count*6),data=new Float32Array(count*2);
+      for(let i=0;i<count;i++){const x=center.x+rand(-half,half),y=rand(0,top),z=center.z+rand(-half,half),len=rand(.5,1.3);pos.set([x,y,z,x+len*.16,y+len,z],i*6);data.set([rand(15,23),len],i*2);}
       const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.BufferAttribute(pos,3));
-      weatherFx.add(new THREE.LineSegments(geometry,new THREE.LineBasicMaterial({color:'#d6e2ef',transparent:true,opacity:.8})));
+      const streaks=new THREE.LineSegments(geometry,new THREE.LineBasicMaterial({color:'#c9d6e3',transparent:true,opacity:.5,depthWrite:false}));streaks.userData.colour='#c9d6e3';weatherFx.add(streaks);flakeData.push(data);
+      const splashes=1400,sp=new Float32Array(splashes*3),life=new Float32Array(splashes*2);
+      for(let i=0;i<splashes;i++){sp.set([center.x+rand(-half,half)*.6,.04,center.z+rand(-half,half)*.6],i*3);life.set([rand(0,.25),0],i*2);}
+      const sg=new THREE.BufferGeometry();sg.setAttribute('position',new THREE.BufferAttribute(sp,3));
+      const splash=new THREE.Points(sg,new THREE.PointsMaterial({color:'#e3edf5',size:.24,map:flakeTexture,transparent:true,opacity:.8,depthWrite:false}));splash.userData.colour='#e3edf5';splash.userData.splash=half*.6;weatherFx.add(splash);flakeData.push(life);
     }else for(const [count,size,opacity] of [[6000,.22,.9],[2200,.42,.95]] as const){
       const pos=new Float32Array(count*3),data=new Float32Array(count*2);// data: fall speed m/s, swirl phase
       for(let i=0;i<count;i++){pos.set([center.x+rand(-half,half),rand(0,top),center.z+rand(-half,half)],i*3);data.set([rand(.7,1.5)*(size>.3?1.2:1),rand(0,Math.PI*2)],i*2);}
       const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.BufferAttribute(pos,3));
-      weatherFx.add(new THREE.Points(geometry,new THREE.PointsMaterial({color:'#ffffff',size,map:flakeTexture,transparent:true,opacity,depthWrite:false,alphaTest:.02})));flakeData.push(data);
+      const flakes=new THREE.Points(geometry,new THREE.PointsMaterial({color:'#ffffff',size,map:flakeTexture,transparent:true,opacity,depthWrite:false,alphaTest:.02}));flakes.userData.colour='#ffffff';weatherFx.add(flakes);flakeData.push(data);
     }
     weatherFx.traverse(o=>{o.frustumCulled=false;});scene.add(weatherFx);if(!frame)frame=requestAnimationFrame(tick);
   }
@@ -63,7 +68,9 @@ export function createViewer(container:HTMLElement,onFailure:()=>void){
     const dt=Math.min(.05,(now-(last||now))/1000),{min,max}=weatherBox,t=now/1000;last=now;
     weatherFx.children.forEach((fx,k)=>{
       const attr=(fx as THREE.Points).geometry.getAttribute('position') as THREE.BufferAttribute,a=attr.array as Float32Array;
-      if(weatherKind==='rain'){const fall=18*dt;for(let i=0;i<a.length;i+=6){a[i+1]-=fall;a[i+4]-=fall;a[i]-=fall*.16;a[i+3]-=fall*.16;if(a[i+1]<0){a[i+1]=max.y;a[i+4]=max.y+1.1;}if(a[i]<min.x){a[i]=min.x+Math.random()*(max.x-min.x);a[i+3]=a[i]+.18;}}}// rain falls along its wind slant
+      if(weatherKind==='rain'){const d=flakeData[k];
+        if(fx.userData.splash){const r=fx.userData.splash as number,cx=(min.x+max.x)/2,cz=(min.z+max.z)/2;for(let i=0,j=0;i<a.length;i+=3,j+=2){d[j]-=dt;if(d[j]<0){d[j]=.08+Math.random()*.18;a[i]=cx+(Math.random()*2-1)*r;a[i+2]=cz+(Math.random()*2-1)*r;}}}// each splash shows briefly, then pops up elsewhere
+        else{const gust=.16+.08*Math.sin(t*.7);for(let i=0,j=0;i<a.length;i+=6,j+=2){const fall=d[j]*dt,len=d[j+1];a[i+1]-=fall;a[i]-=fall*gust;a[i+2]=a[i+2];if(a[i+1]<0){a[i+1]=max.y;a[i]=min.x+Math.random()*(max.x-min.x);}if(a[i]<min.x)a[i]+=max.x-min.x;a[i+3]=a[i]+len*gust;a[i+4]=a[i+1]+len;a[i+5]=a[i+2];}}}// rain falls along a gusting wind slant
       else{const d=flakeData[k],gust=.35+.25*Math.sin(t*.4);for(let i=0,j=0;i<a.length;i+=3,j+=2){const sp=d[j],ph=d[j+1];a[i+1]-=sp*dt;a[i]+=(gust+Math.sin(t*1.3+ph)*.45)*dt;a[i+2]+=Math.cos(t*1.1+ph*1.7)*.35*dt;
         if(a[i+1]<0)a[i+1]+=max.y;if(a[i]>max.x)a[i]-=max.x-min.x;if(a[i+2]<min.z)a[i+2]+=max.z-min.z;else if(a[i+2]>max.z)a[i+2]-=max.z-min.z;}}
       attr.needsUpdate=true;});
@@ -91,10 +98,10 @@ export function createViewer(container:HTMLElement,onFailure:()=>void){
     if(!plain&&mode!=='interior'&&mode!=='walk'){renderer.render(scene,camera);return;}// the interior always uses the landing's white model with orange accents
     const swapped:[THREE.Mesh,THREE.Material|THREE.Material[]][]=[],bg=scene.background,fog=scene.fog;
     scene.traverse(o=>{const m=o as THREE.Mesh;if(!m.material||o.parent===weatherFx)return;swapped.push([m,m.material]);m.material=Array.isArray(m.material)?m.material.map(x=>plainFor(x,o)):plainFor(m.material,o);});
-    const snowMats=weatherKind==='snow'&&weatherFx?weatherFx.children.map(c=>(c as THREE.Points).material as THREE.PointsMaterial):[];snowMats.forEach(m=>m.color.set('#8fa3c4'));
+    const fxMats=weatherFx?weatherFx.children.map(c=>(c as THREE.Points).material as THREE.PointsMaterial):[];fxMats.forEach(m=>m.color.set('#4f6487'));// white particles vanish on the white model's sky (and its 1.5× exposure lifts pale tints to white)
     scene.background=plainSky;if(fog instanceof THREE.Fog){plainFog.near=fog.near*2;plainFog.far=fog.far*2;}scene.fog=plainFog;renderer.toneMappingExposure=1.5;// ACES greys a white surface; lift it back to paper
     renderer.render(scene,camera);
-        snowMats.forEach(m=>m.color.set('#ffffff'));for(const [m,material] of swapped)m.material=material;scene.background=bg;scene.fog=fog;renderer.toneMappingExposure=1.1;
+        weatherFx?.children.forEach(c=>((c as THREE.Points).material as THREE.PointsMaterial).color.set(c.userData.colour));for(const [m,material] of swapped)m.material=material;scene.background=bg;scene.fog=fog;renderer.toneMappingExposure=1.1;
   }
   const render=()=>{if(active&&!disposed)draw();};
   controls.addEventListener('change',render);
@@ -216,9 +223,9 @@ export function createViewer(container:HTMLElement,onFailure:()=>void){
   const keyDown=(e:KeyboardEvent)=>{if(mode!=='walk'||!active||typing(e))return;const k=e.key.toLowerCase();if(k==='escape'){view('interior',lastTarget);return;}if(['w','a','s','d','arrowup','arrowdown','arrowleft','arrowright','shift'].includes(k)){keys.add(k);e.preventDefault();}};
   const keyUp=(e:KeyboardEvent)=>keys.delete(e.key.toLowerCase());
   window.addEventListener('keydown',keyDown);window.addEventListener('keyup',keyUp);window.addEventListener('blur',()=>keys.clear());
-  let contextSeason='summer',lastPlot:{x:number;y:number}[]=[];
+  let contextSeason='summer',contextWeather='clear',lastPlot:{x:number;y:number}[]=[];
   function update(project:Scene,original=false,exteriorFor:(item:Scene['items'][number])=>CatalogExterior|undefined=()=>undefined){
-    contextSeason=project.environment.season;lastPlot=project.plot;seasonCanopy();
+    contextSeason=project.environment.season;contextWeather=project.environment.weather;lastPlot=project.plot;seasonCanopy();
     const next=JSON.stringify([project.plot,project.plotHoles,project.plotParts,project.terrain,project.items,project.fences,project.environment,project.coordinates,original,project.items.map(i=>!!exteriorFor(i))]);if(next===signature){render();return;}signature=next;
     disposeObject(content);
     if(validRing(project.plot))for(const [outer,...holes] of parcelPolygons(project)){
@@ -252,7 +259,8 @@ export function createViewer(container:HTMLElement,onFailure:()=>void){
     // Weather reads at a glance: rain darkens and wets the ground under a low sky, snow whitens it, clouds flatten the light.
     scene.fog=weather==='clear'?new THREE.Fog(position.daylight?'#e8f2ff':'#1b2838',range*7,range*16):new THREE.Fog({clear:'#c3cacd',clouds:'#c3cacd',rain:'#8d979d',snow:'#e6ebee'}[weather]??'#c3cacd',range*1.2,range*(weather==='clouds'?6:3.2));
     const weatherGround=(c:THREE.Color)=>weather==='rain'?c.multiplyScalar(.68):weather==='snow'?c.lerp(new THREE.Color('#f3f6f8'),.8):c;
-    content.traverse(o=>{if(o.userData.parcelGround)weatherGround(((o as THREE.Mesh).material as THREE.MeshStandardMaterial).color.set(seasonalGround[env.season]));});
+    content.traverse(o=>{if(o.userData.parcelGround){const m=(o as THREE.Mesh).material as THREE.MeshStandardMaterial;weatherGround(m.color.set(seasonalGround[env.season]));m.roughness=weather==='rain'?.42:1;}});// wet ground catches the sky's sheen
+    (land.material as THREE.MeshStandardMaterial).roughness=weather==='rain'?.5:1;
     land.scale.setScalar(range*18);land.position.set(center.x,-0.08,center.z);weatherGround((land.material as THREE.MeshStandardMaterial).color.set(seasonalGround[env.season]).lerp(new THREE.Color('#bfe3b0'),.45));
     Object.assign(sun.shadow.camera,{left:-range,right:range,top:range,bottom:-range,near:0.1,far:range*5});sun.shadow.camera.updateProjectionMatrix();
     if(camera.position.length()===0)view('axonometric');render();
@@ -266,6 +274,8 @@ export function createViewer(container:HTMLElement,onFailure:()=>void){
     // Winter lays snow over the aerial photo and the neighbours' roofs (both textured from the summer orthophoto).
     const winter=contextSeason==='winter';
     for(const [m,k] of [[contextGround?.material as THREE.MeshStandardMaterial|undefined,.32],[roofMat,.5]] as const)if(m){m.emissive.set(winter?'#eef2f5':'#000000');m.emissiveIntensity=winter?k:1;}
+    // Rain darkens and wets the aerial photo and the roofs.
+    const wet=contextWeather==='rain'&&!winter;for(const m of [contextGround?.material as THREE.MeshStandardMaterial|undefined,roofMat])if(m){m.color.set(wet?(m.map?'#a3a8ab':'#6f6d68'):m.map?'#ffffff':m===roofMat?'#8d8a83':'#b9c2ad');m.roughness=wet?.45:m===roofMat?.9:1;}
     if(!contextActive||!canopySpots.length||canopySeason===contextSeason)return;
     if(canopy){canopy.removeFromParent();disposeObject(canopy);}
     canopySeason=contextSeason;canopy=canopyTrees(canopySpots,contextSeason,'#6d8cf7');contextGroup.add(canopy);
