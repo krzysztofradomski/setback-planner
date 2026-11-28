@@ -1081,7 +1081,7 @@ import { track, record, setSource } from './core/funnel.ts';
     try {
       if(!viewer){
         const {createViewer}=await import('./viewer/viewer.ts');
-        viewer=createViewer($('#viewer'),()=>{viewer?.dispose();viewer=null;setViewerMode(false);toast(t('viewerFailure'));});viewer.setPlain(!$('#view-colour').checked);
+        viewer=createViewer($('#viewer'),()=>{viewer?.dispose();viewer=null;setViewerMode(false);toast(t('viewerFailure'));});viewer.setPlain(!$('#view-colour').checked);if(!$('#viewer').dataset.issueListener){$('#viewer').dataset.issueListener='1';$('#viewer').addEventListener('contextissue',()=>toast(bi('The aerial photo could not be loaded right now (the national map service did not respond). The plan and buildings are unaffected; open the 3D view again later.','Nie udało się teraz wczytać zdjęcia lotniczego (państwowy serwis map nie odpowiedział). Plan i budynki są bez zmian; otwórz widok 3D ponownie później.')));}
       }
       $('#viewer-note').textContent=t('viewerHint');setViewerMode(true);void refreshContext();
     } catch {viewer?.dispose();viewer=null;setViewerMode(false);toast(t('viewerFailure'));}
@@ -1165,7 +1165,7 @@ import { track, record, setSource } from './core/funnel.ts';
   const env=document.createElement('details');env.className='env-chip';
   const seasons=[['spring','Spring','Wiosna'],['summer','Summer','Lato'],['autumn','Autumn','Jesień'],['winter','Winter','Zima']],weathers=[['clear','Clear','Słońce'],['clouds','Cloudy','Chmury'],['rain','Rain','Deszcz'],['snow','Snow','Śnieg']];
   const seg=(key,list)=>`<div class="env-seg" data-env="${key}">${list.map(([v,en,pl])=>`<button type="button" data-value="${v}"><span data-bi="${en}|${pl}">${bi(en,pl)}</span></button>`).join('')}</div>`;
-  env.innerHTML=`<summary><span class="env-label"></span></summary><div class="env-pop"><small><span data-bi="Season|Pora roku">${bi('Season','Pora roku')}</span></small>${seg('season',seasons)}<small><span data-bi="Weather|Pogoda">${bi('Weather','Pogoda')}</span></small>${seg('weather',weathers)}<small><span data-bi="Time of day|Pora dnia">${bi('Time of day','Pora dnia')}</span> <b class="env-time"></b></small><input type="range" min="5" max="21" step="0.25" class="env-hour" aria-label="${bi('Time of day','Pora dnia')}"></div>`;
+  env.innerHTML=`<summary><span class="env-label"></span></summary><div class="env-pop"><small><span data-bi="Season|Pora roku">${bi('Season','Pora roku')}</span></small>${seg('season',seasons)}<small><span data-bi="Weather|Pogoda">${bi('Weather','Pogoda')}</span></small>${seg('weather',weathers)}<small><span data-bi="Time of day|Pora dnia">${bi('Time of day','Pora dnia')}</span> <b class="env-time"></b></small><input type="range" min="0" max="23.75" step="0.25" class="env-hour" aria-label="${bi('Time of day','Pora dnia')}"></div>`;
   env.querySelectorAll('.env-seg').forEach(group=>group.onclick=e=>{const b=e.target.closest('button');if(!b||b.disabled)return;snapshot();state.environment[group.dataset.env]=b.dataset.value;winterOnlySnow();render();});
   /** Snow only falls in winter: leaving winter turns snow into cloud. */
   function winterOnlySnow(){const e=state.environment;if(e.weather==='snow'&&e.season!=='winter')e.weather='clouds';

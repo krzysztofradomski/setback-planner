@@ -90,6 +90,7 @@ export function createViewer(container:HTMLElement,onFailure:()=>void){
   }
   function tick(now:number){
     frame=0;if(disposed||(!weatherFx&&!cloudFx))return;if(!active){frame=requestAnimationFrame(tick);return;}
+    if(now-last<31){frame=requestAnimationFrame(tick);return;}// ponytail: weather animates at ~30 fps to spare laptop and phone batteries; raise if it ever looks choppy
     const dt=Math.min(.05,(now-(last||now))/1000),{min,max}=weatherBox,t=now/1000;last=now;
     if(cloudFx)for(const c of cloudFx.children){c.position.x+=c.userData.speed*dt;const lim=c.userData.shadow?cloudBox.ring*.45:cloudBox.ring;if(c.position.x>cloudBox.cx+lim)c.position.x-=lim*2;}// clouds drift east and wrap
     weatherFx?.children.forEach((fx,k)=>{
@@ -348,7 +349,12 @@ export function createViewer(container:HTMLElement,onFailure:()=>void){
     if(!ctx){render();return;}
     const plane=new THREE.Mesh(new THREE.PlaneGeometry(ctx.half*2,ctx.half*2),new THREE.MeshStandardMaterial({color:'#ffffff',roughness:1}));
     contextGround=plane;seasonCanopy();plane.rotation.x=-Math.PI/2;plane.position.set(ctx.center.x,-0.04,ctx.center.y);plane.receiveShadow=plane.userData.ground=true;contextGroup.add(plane);
-    contextReady=new Promise<void>(done=>new THREE.TextureLoader().setCrossOrigin('anonymous').load(ctx.ortho,texture=>{if(disposed||!plane.parent){texture.dispose();done();return;}texture.colorSpace=THREE.SRGBColorSpace;texture.anisotropy=renderer.capabilities.getMaxAnisotropy();const m=plane.material as THREE.MeshStandardMaterial;m.map=texture;m.needsUpdate=true;roofMat.map=texture;roofMat.color.set('#ffffff');roofMat.needsUpdate=true;addCanopyTrees(texture.image as CanvasImageSource,ctx);render();done();},undefined,()=>{(plane.material as THREE.MeshStandardMaterial).color.set('#b9c2ad');render();done();}));
+    // The national orthophoto service sometimes fails (502s): retry twice with a pause, then fall back to plain ground and
+    // tell the page (a 'contextissue' event on the container), so the visitor knows why there are no trees or photo.
+    contextReady=new Promise<void>(done=>{const load=(attempt:number)=>new THREE.TextureLoader().setCrossOrigin('anonymous').load(ctx.ortho,texture=>{if(disposed||!plane.parent){texture.dispose();done();return;}texture.colorSpace=THREE.SRGBColorSpace;texture.anisotropy=renderer.capabilities.getMaxAnisotropy();const m=plane.material as THREE.MeshStandardMaterial;m.map=texture;m.needsUpdate=true;roofMat.map=texture;roofMat.color.set('#ffffff');roofMat.needsUpdate=true;addCanopyTrees(texture.image as CanvasImageSource,ctx);render();done();},undefined,()=>{
+      if(disposed||!plane.parent){done();return;}
+      if(attempt<2){setTimeout(()=>load(attempt+1),[1500,4000][attempt]);return;}
+      (plane.material as THREE.MeshStandardMaterial).color.set('#b9c2ad');render();container.dispatchEvent(new CustomEvent('contextissue'));done();});load(0);});
     // Neighbours: roofs show the orthophoto projected from above; walls get plaster with window rows in varied tones.
     const span=ctx.half*2,x0=ctx.center.x-ctx.half,y0=ctx.center.y-ctx.half;
     const orthoUV={generateTopUV:(_g:THREE.ExtrudeGeometry,v:number[],a:number,b:number,c:number)=>[a,b,c].map(i=>new THREE.Vector2((v[i*3]-x0)/span,1-(-v[i*3+1]-y0)/span)),
