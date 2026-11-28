@@ -1,6 +1,6 @@
 // Owner statistics page for ub.radomski.dev: sign-in, usage by step / day / campaign, and the campaign link + QR builder.
 // Counts are anonymous (one per page load and step); see public/core/funnel.ts.
-import { ALL, totals, daily, campaigns, share, campaignCsv, type Row } from './stats.ts';
+import { ALL, totals, daily, campaigns, share, campaignCsv, checks, townOf, countBy, designs, checksCsv, type Row, type UsageRow } from './stats.ts';
 
 const STEP_LABEL: Record<string, string> = { visit: 'Wejścia', parcel: 'Działka potwierdzona', house: 'Dom wybrany', view3d: 'Widok 3D', report: 'Pełny raport', share: 'Udostępnienie', video: 'Film 9:16' };
 const STEP_SHORT: Record<string, string> = { visit: 'Wejścia', parcel: 'Działka', house: 'Dom', view3d: '3D', report: 'Raport', share: 'Udost.', video: 'Film' };
@@ -68,9 +68,13 @@ function loginView() {
 
 // ---------- dashboard ----------
 const state = { days: 30, source: ALL, trendStep: 'visit', sort: { key: 'visit', dir: -1 as 1 | -1 } };
-let data: { since: string; today: string; steps: string[]; rows: Row[] } | null = null, me: { email: string } | null = null;
+let data: { since: string; today: string; steps: string[]; rows: Row[]; events: UsageRow[]; truncated: boolean } | null = null, me: { email: string } | null = null;
 
-async function load() { data = await api('/api/funnel?days=' + state.days); render(); }
+async function load() {
+  const [funnel, usage] = await Promise.all([api('/api/funnel?days=' + state.days), api('/api/events?days=' + state.days)]);
+  data = { ...funnel, events: usage.events, truncated: usage.truncated };
+  render();
+}
 
 function render() {
   if (!data || !me) return;
@@ -91,6 +95,7 @@ function render() {
     tiles(steps, t, visits),
     h('div', { class: 'grid2' }, stepsCard(steps, t, visits), trendCard(steps, rows, since, today)),
     campaignCard(steps, list),
+    ...usageCards(data.events.filter(e => state.source === ALL || e.source === state.source), data.truncated),
     builderCard(),
   );
 }
@@ -176,6 +181,74 @@ function campaignCard(steps: string[], list: Campaign[]) {
     h('header', {}, h('div', {}, h('h2', {}, 'Kampanie'), h('p', { class: 'small' }, 'Kampania = utm_campaign, a gdy go brak: campaign, showroom, event lub utm_source; bez oznaczenia: direct. Kliknij wiersz, aby filtrować.')), csv),
     list.length ? h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, head), h('tbody', {}, ...body))) : h('p', { class: 'empty' }, 'Brak danych w tym okresie.'));
 }
+
+// ---------- usage: parcels, designs, extras, views, searches, devices ----------
+const MODEL = (m: string) => m.replace(/^de-/, 'DE ').replace('custom', 'własny');
+const OPTION: Record<string, string> = { fireplace: 'Kominek', recuperation: 'Rekuperacja', solarPanels: 'Fotowoltaika', heatPump: 'Pompa ciepła', carport: 'Wiata', garage: 'Garaż', none: 'Bez parkingu' };
+const VIEW: Record<string, string> = { '3d': 'Widok 3D', map: 'Mapa', top: '3D z góry', axonometric: '3D ogólny', focus: '3D: zbliżenie domu', interior: 'Wnętrze', walk: 'Spacer', colours: 'Kolory włączone' };
+const METHOD: Record<string, string> = { address: 'adres', id: 'nr działki', map: 'mapa', gps: 'GPS' };
+const DEVICE: Record<string, string> = { mobile: 'Telefon', tablet: 'Tablet', desktop: 'Komputer' };
+const PART: Record<string, string> = { facade: 'Elewacja', wall: 'Ściana', grout: 'Fuga', roofColor: 'Kolor dachu', frameColor: 'Okna', doorColor: 'Drzwi', gutterColor: 'Rynny', trimColor: 'Obróbki', layout: 'Układ', roofCovering: 'Pokrycie dachu' };
+const timeFmt = new Intl.DateTimeFormat('pl-PL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+/** A ranked list with inline bars: one series, so no legend; each count is labelled. */
+function countList(title: string, note: string, entries: [string, number][], limit = 12) {
+  const shown = entries.slice(0, limit), max = Math.max(1, ...shown.map(e => e[1])), total = entries.reduce((a, e) => a + e[1], 0);
+  return h('section', { class: 'card' }, h('header', {}, h('div', {}, h('h2', {}, title), h('p', { class: 'small' }, note))),
+    shown.length ? h('div', { class: 'bars' }, ...shown.map(([label, n]) => h('div', { class: 'bar-row', role: 'listitem', title: `${label}: ${num.format(n)} (${pct(share(n, total))})` },
+      h('span', { class: 'name' }, label), h('div', { class: 'track' }, h('div', { class: 'fill', style: `width:${(100 * n) / max}%` })), h('span', { class: 'num' }, num.format(n), h('span', {}, ' · ' + pct(share(n, total)))))),
+      entries.length > limit ? h('p', { class: 'small' }, `+ ${entries.length - limit} więcej`) : '') : h('p', { class: 'empty' }, 'Brak danych w tym okresie.'));
+}
+
+let showAllChecks = false;
+function usageCards(events: UsageRow[], truncated: boolean): HTMLElement[] {
+  const list = checks(events);
+  const towns = countBy(events, 'check', d => townOf(String(d.address ?? ''), String(d.parcel ?? '')));
+  const extras = [...countBy(events, 'option', d => (d.name !== 'parking' && d.value === 'on' ? OPTION[String(d.name)] : null)), ...countBy(events, 'option', d => (d.name === 'parking' ? OPTION[String(d.value)] : null))].sort((a, b) => b[1] - a[1]);
+  const finishes = countBy(events, 'finish', d => `${PART[String(d.part)] ?? d.part}: ${d.value}`);
+  const views = countBy(events, 'view', d => VIEW[String(d.name)] ?? String(d.name));
+  const searches = countBy(events, 'search', d => `${METHOD[String(d.method)]}${d.results === 0 ? ' – bez wyników' : ''}`);
+  const failed = events.filter(e => e.type === 'search' && e.data.results === 0);
+  const devices = countBy(events, 'visit', d => DEVICE[String(d.device)] ?? null), langs = countBy(events, 'visit', d => (d.lang === 'en' ? 'angielski' : 'polski'));
+  const referrers = countBy(events, 'visit', d => String(d.referrer || 'bez strony odsyłającej (wpisany adres, QR, aplikacja)'));
+  const extrasByModel = countBy(events, 'option', d => (d.value === 'on' || (d.name === 'parking' && d.value !== 'none') ? `${MODEL(String(d.model))}: ${OPTION[String(d.name === 'parking' ? d.value : d.name)]}` : null));
+
+  const rows = (showAllChecks ? list : list.slice(0, 50)).map(c => h('tr', { class: 'static' },
+    h('td', {}, timeFmt.format(c.at)), h('td', { class: 'wrap' }, c.address || '–'), h('td', {}, c.parcel), h('td', {}, num.format(c.area) + ' m²'),
+    h('td', {}, METHOD[c.method] ?? c.method), h('td', {}, c.source),
+    h('td', { class: 'wrap' }, c.fits.map(MODEL).join(', ') + (c.fitsAlone.length ? (c.fits.length ? '; ' : '') + c.fitsAlone.map(MODEL).join(', ') + ' bez wiaty/garażu' : '') || (c.fits.length + c.fitsAlone.length === 0 ? '–' : '')),
+    h('td', { class: 'wrap' }, c.designs.map(d => MODEL(d.replace(' (auto)', '')) + (d.endsWith('(auto)') ? ' (auto)' : '')).join(', ') || '–'),
+    h('td', { class: 'wrap' }, c.options.map(o => OPTION[o] ?? o).join(', ') || '–')));
+  const csv = h('button', { type: 'button', onclick: () => download(checksCsv(list), `dzialki-${data!.since}-${data!.today}.csv`) }, 'Pobierz CSV');
+  const checksCard = h('section', { class: 'card' },
+    h('header', {}, h('div', {}, h('h2', {}, `Sprawdzone działki (${num.format(list.length)})`), h('p', { class: 'small' }, 'Działki potwierdzone przez odwiedzających: adres z wyszukiwania, numer działki, powierzchnia, które projekty się mieszczą, co ustawiono i jakie dodatki włączono w tej samej wizycie.')), csv),
+    list.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'checks' },
+      h('thead', {}, h('tr', {}, ...['Kiedy', 'Adres', 'Działka', 'Pow.', 'Jak', 'Kampania', 'Mieszczą się', 'Ustawiony dom', 'Dodatki'].map(t => h('th', { scope: 'col' }, t)))),
+      h('tbody', {}, ...rows))) : h('p', { class: 'empty' }, 'Brak sprawdzonych działek w tym okresie.'),
+    list.length > 50 ? h('button', { type: 'button', onclick: () => { showAllChecks = !showAllChecks; render(); } }, showAllChecks ? 'Pokaż 50 najnowszych' : `Pokaż wszystkie (${list.length})`) : '');
+
+  const ds = designs(events);
+  const designCard = h('section', { class: 'card' },
+    h('header', {}, h('div', {}, h('h2', {}, 'Projekty'), h('p', { class: 'small' }, '„Wybrany” = kliknięty przez odwiedzającego; „automatycznie” = planer sam ustawił największy pasujący. „Mieści się” = odsetek sprawdzonych działek, na których projekt się zmieścił (z wiatą/garażem lub bez).'))),
+    ds.length ? h('div', { class: 'table-wrap' }, h('table', {},
+      h('thead', {}, h('tr', {}, ...['Projekt', 'Wybrany', 'Automatycznie', 'Mieści się', 'Tylko bez wiaty/garażu', 'Nie mieści się'].map(t => h('th', { scope: 'col' }, t)))),
+      h('tbody', {}, ...ds.map(d => h('tr', { class: 'static' }, h('td', {}, MODEL(d.model)), h('td', {}, num.format(d.chosen)), h('td', {}, num.format(d.auto)),
+        h('td', {}, d.checked ? `${pct(share(d.fits, d.checked))} (${d.fits}/${d.checked})` : '–'), h('td', {}, d.checked ? pct(share(d.fitsAlone, d.checked)) : '–'), h('td', {}, d.checked ? pct(share(d.checked - d.fits - d.fitsAlone, d.checked)) : '–')))))) : h('p', { class: 'empty' }, 'Brak danych w tym okresie.'));
+
+  return [
+    h('h2', { class: 'section' }, 'Co robią odwiedzający'),
+    ...(truncated ? [h('p', { class: 'error' }, 'Pokazano 20 000 najnowszych zdarzeń; wybierz krótszy okres, aby zobaczyć wszystko.')] : []),
+    checksCard,
+    h('div', { class: 'grid2' }, countList('Miejscowości', 'Gdzie leżą sprawdzane działki (z wyszukanego adresu, a bez niego kod gminy z numeru działki).', towns), designCard),
+    h('div', { class: 'grid2' }, countList('Dodatki i parking', 'Ile wizyt włączyło dany dodatek lub wybrało parking; % z wszystkich takich wyborów.', extras), countList('Dodatki według projektu', 'Który dodatek przy którym domu.', extrasByModel)),
+    h('div', { class: 'grid2' }, countList('Wykończenia', 'Zmiany materiałów i kolorów (raz na wizytę dla danego wyboru).', finishes), countList('Widoki', 'Ile wizyt otworzyło dany widok.', views)),
+    h('div', { class: 'grid2' }, countList('Wyszukiwania', 'Sposób szukania działki i ile wyszukiwań nic nie znalazło.', searches),
+      h('section', { class: 'card' }, h('header', {}, h('div', {}, h('h2', {}, `Wyszukiwania bez wyników (${failed.length})`), h('p', { class: 'small' }, 'Wpisane frazy, dla których nie znaleziono adresu ani działki: podpowiedź, czego szukają ludzie.'))),
+        failed.length ? h('ul', { class: 'plain' }, ...failed.slice(0, 30).map(e => h('li', {}, h('span', { class: 'small' }, timeFmt.format(e.at) + ' · ' + (METHOD[String(e.data.method)] ?? '') + ' · '), String(e.data.query ?? '')))) : h('p', { class: 'empty' }, 'Wszystkie wyszukiwania coś znalazły.'))),
+    h('div', { class: 'grid2' }, countList('Urządzenia', 'Rodzaj urządzenia przy wejściu.', [...devices, ...langs.map(([l, n]) => ['Język: ' + l, n] as [string, number])]), countList('Strony odsyłające', 'Skąd przyszli odwiedzający (domena), poza linkami kampanii.', referrers)),
+  ];
+}
+const download = (text: string, name: string) => { const a = h('a', { href: URL.createObjectURL(new Blob(['\ufeff' + text], { type: 'text/csv;charset=utf-8' })), download: name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); };
 
 // ---------- campaign link + QR ----------
 const builderState: Record<string, string> = { utm_source: '', utm_medium: '', utm_campaign: '', showroom: '', event: '', representative: '', dom: '' };

@@ -108,3 +108,11 @@ dialog form { display: grid; gap: 12px; }
 
 #tip { position: fixed; pointer-events: none; background: var(--text-primary); color: #fff; font-size: 13px; padding: 6px 9px; border-radius: 8px; z-index: 10; white-space: nowrap; }
 .empty { padding: 28px; text-align: center; color: var(--text-muted); }
+
+/* usage sections */
+h2.section { font-size: 18px; margin: 28px 0 12px; }
+table.checks th, table.checks td { text-align: left; vertical-align: top; }
+table.checks td.wrap { white-space: normal; min-width: 120px; max-width: 220px; }
+tbody tr.static { cursor: default; }
+ul.plain { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; font-size: 14px; }
+.bar-row { grid-template-columns: minmax(110px, 38%) 1fr 96px; }

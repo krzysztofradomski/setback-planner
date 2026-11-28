@@ -9,6 +9,7 @@ function setup() {
     db.exec(readFileSync(new URL('../migrations/0001_business.sql', import.meta.url), 'utf8'));
     db.exec(readFileSync(new URL('../migrations/0002_funnel.sql', import.meta.url), 'utf8'));
     db.exec(readFileSync(new URL('../migrations/0003_reset_and_drop_partner_module.sql', import.meta.url), 'utf8'));
+    db.exec(readFileSync(new URL('../migrations/0004_events.sql', import.meta.url), 'utf8'));
     const adapt = (sql: string, params: unknown[] = []): Statement => ({ bind(...p: unknown[]) { return adapt(sql, p); }, async first<T>() { return (db.prepare(sql).get(...params as never[]) ?? null) as T | null; }, async all<T>() { return { results: db.prepare(sql).all(...params as never[]) as T[] }; }, async run() { return { meta: { changes: Number(db.prepare(sql).run(...params as never[]).changes) } }; } });
     const DB: Database = { prepare: adapt, async batch(statements) {
             db.exec('BEGIN');
@@ -76,4 +77,26 @@ test('first owner can paste the whole BOOTSTRAP_SECRET=… line, with spaces', a
     const r = await api(env, '/api/auth/bootstrap', { email: 'owner@example.com', password: 'a secure password 1234', bootstrapSecret: ' BOOTSTRAP_SECRET=' + 'b'.repeat(40) + '\n' });
     assert.equal(r.status, 200);
     assert.equal((await api(env, '/api/auth/bootstrap', { email: 'x@example.com', password: 'a secure password 1234', bootstrapSecret: 'wrong' })).status, 403);
+});
+test('usage events are validated, stored without identifiers and readable only by the owner', async () => {
+    const { env, db } = setup();
+    const visit = 'a1b2c3d4e5f60718';
+    const ok = [
+        { type: 'check', method: 'address', address: 'Błonie, Poniatowskiego 28', parcel: '140501_1.0001.123/4', area: 1045 },
+        { type: 'option', model: 'de-105', name: 'solarPanels', value: 'on' },
+        { type: 'fit', parcel: '140501_1.0001.123/4', results: { 'de-75': 'yes', 'de-165': 'no' } },
+    ];
+    for (const event of ok) assert.equal((await api(env, '/api/event', { source: 'wiosna', visit, event })).status, 200, event.type);
+    for (const event of [{ type: 'option', model: 'de-105', name: 'pool', value: 'on' }, { type: 'nope' }, { type: 'view', name: '3d', extra: 1 }])
+        assert.equal((await api(env, '/api/event', { source: 'x', visit, event })).status, 400);
+    assert.equal((await api(env, '/api/event', { source: 'x', visit: 'not-hex', event: ok[1] })).status, 400);
+    const rows = db.prepare('SELECT type,source,visit,data FROM events ORDER BY id').all() as { type: string; source: string; visit: string; data: string }[];
+    assert.deepEqual(rows.map(r => r.type), ['check', 'option', 'fit']);
+    assert.equal(JSON.parse(rows[0].data).address, 'Błonie, Poniatowskiego 28');
+    assert.ok(!('type' in JSON.parse(rows[0].data)));
+    assert.equal((await api(env, '/api/events?days=30')).status, 401);
+    const cookie = await ownerSession(env);
+    const body = await (await api(env, '/api/events?days=30', undefined, cookie)).json() as { events: { type: string; data: { area?: number } }[] };
+    assert.equal(body.events.length, 3);
+    assert.equal(body.events.find(e => e.type === 'check')!.data.area, 1045);
 });

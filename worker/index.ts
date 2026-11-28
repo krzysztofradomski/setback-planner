@@ -3,7 +3,7 @@ import { fetchSiteData, parseSiteQuery } from '../public/core/site-data.ts';
 import { fetchSiteInsights, parseInsightsQuery } from '../public/core/site-insights.ts';
 import type { Env, User } from './types.ts';
 import { parsePreview, rasterPreview, encodePng, previewMeta, DEFAULT_PREVIEW } from '../public/core/preview.ts';
-import { funnelSteps, funnelSource } from '../public/core/funnel.ts';
+import { funnelSteps, funnelSource, eventRequestSchema } from '../public/core/funnel.ts';
 import { extractionSchema } from './domain.ts';
 import { HttpError, fail, randomToken, digest, tokenHash, passwordHash, equal, authenticate, owner, rate, jsonBody } from './security.ts';
 // Workers runtime global (types here come from DOM + node, not @cloudflare/workers-types).
@@ -145,6 +145,12 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
         await env.DB.prepare('INSERT INTO funnel(day,step,source,count) VALUES(?,?,?,1) ON CONFLICT(day,step,source) DO UPDATE SET count=count+1').bind(new Date().toISOString().slice(0, 10), b.step, funnelSource(b.source)).run();
         return response({ ok: true });
     }
+    if (path === '/api/event' && method === 'POST') {
+        await rate(env, 'event:' + req.headers.get('CF-Connecting-IP'), 600, 3600000);
+        const b = eventRequestSchema.parse(await jsonBody(req)), { type, ...data } = b.event, now = Date.now();
+        await env.DB.prepare('INSERT INTO events(day,at,type,source,visit,data) VALUES(?,?,?,?,?,?)').bind(new Date(now).toISOString().slice(0, 10), now, type, funnelSource(b.source), b.visit, JSON.stringify(data)).run();
+        return response({ ok: true });
+    }
     if (path === '/api/health')
         return response({ ok: true, backend: 'd1', ai: env.AI_ENABLED === 'true' && !!env.AI });
     if ((path === '/api/auth/login' || path === '/api/auth/bootstrap') && method === 'POST') {
@@ -199,6 +205,13 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
         const rows = (await env.DB.prepare('SELECT day,source,step,count FROM funnel WHERE day>=? ORDER BY day').bind(since).all<{ day: string; source: string; step: string; count: number }>()).results;
         return response({ days, since, today: new Date().toISOString().slice(0, 10), steps: funnelSteps, rows });
     }
+    if (path === '/api/events' && method === 'GET') {
+        const days = z.coerce.number().int().min(1).max(365).default(30).parse(url.searchParams.get('days') ?? undefined);
+        const since = new Date(Date.now() - (days - 1) * 86400000).toISOString().slice(0, 10);
+        // ponytail: newest 20 000 events, summed on the page; aggregate in SQL if traffic outgrows that
+        const rows = (await env.DB.prepare('SELECT day,at,type,source,visit,data FROM events WHERE day>=? ORDER BY at DESC LIMIT 20000').bind(since).all<{ day: string; at: number; type: string; source: string; visit: string; data: string }>()).results;
+        return response({ days, since, truncated: rows.length === 20000, events: rows.map(r => ({ ...r, data: JSON.parse(r.data) as unknown })) });
+    }
     return fail(404, 'API route not found');
 }
 export default {
@@ -226,6 +239,6 @@ export default {
     },
     async scheduled(_event: unknown, env: Env) {
         const now = Date.now();
-        await env.DB.batch([env.DB.prepare('DELETE FROM sessions WHERE expires<?').bind(now), env.DB.prepare('DELETE FROM rate_limits WHERE expires<?').bind(now), env.DB.prepare('DELETE FROM funnel WHERE day<?').bind(new Date(now - 400 * 86400000).toISOString().slice(0, 10))]);
+        await env.DB.batch([env.DB.prepare('DELETE FROM sessions WHERE expires<?').bind(now), env.DB.prepare('DELETE FROM rate_limits WHERE expires<?').bind(now), env.DB.prepare('DELETE FROM funnel WHERE day<?').bind(new Date(now - 400 * 86400000).toISOString().slice(0, 10)), env.DB.prepare('DELETE FROM events WHERE day<?').bind(new Date(now - 400 * 86400000).toISOString().slice(0, 10))]);
     }
 };

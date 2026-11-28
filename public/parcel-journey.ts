@@ -1,4 +1,5 @@
 import { parcelArea } from "./core/topology.ts";
+import { record } from "./core/funnel.ts";
 import type { Scene } from "./core/scene.ts";
 import type { parseUldkResponse } from "./core/uldk.ts";
 type Parcel = ReturnType<typeof parseUldkResponse>;
@@ -178,7 +179,9 @@ export function mountParcelJourney(o: Options) {
     candidate: Parcel | null = null,
     baseline = "",
     picking = false,
-    intro = o.fresh;
+    intro = o.fresh,
+    // How the parcel being previewed was found, for the owner's statistics ("check" event on confirm).
+    came: { method: "address" | "id" | "map" | "gps"; address: string } = { method: "map", address: "" };
   const w = () => words[o.language()];
   const welcome = document.createElement("div");
   welcome.className = "journey-welcome";
@@ -354,14 +357,20 @@ export function mountParcelJourney(o: Options) {
           status(w().shortId, true);
           return;
         }
-        const parcel = await o.lookupId(query);
+        const parcel = await o.lookupId(query).catch((e: unknown) => {
+          record({ type: "search", method: "id", query, results: 0 });
+          throw e;
+        });
         if (ticket !== revision) return;
+        record({ type: "search", method: "id", query, results: 1 });
+        came = { method: "id", address: "" };
         await preview(parcel, ticket);
       } else {
         abort = new AbortController();
         const { searchLocations } = await import("./core/address-search.ts");
         const locations = await searchLocations(query, fetch, abort.signal);
         if (ticket !== revision) return;
+        record({ type: "search", method: "address", query, results: Math.min(100, locations.length) });
         const list = root.querySelector(".journey-results")!;
         list.replaceChildren();
         status(locations.length ? w().results : w().empty, !locations.length);
@@ -393,7 +402,8 @@ export function mountParcelJourney(o: Options) {
     latitude: number;
     label: string;
     kind?: "address" | "street" | "locality";
-  }) {
+  }, method: "address" | "map" | "gps" = point ? "address" : "map") {
+    came = { method, address: method === "address" && point ? point.label : "" };
     leaveIntro();
     app.classList.add("journey-discovery");
     cancel();
@@ -434,7 +444,7 @@ export function mountParcelJourney(o: Options) {
           status(w().gpsError, true);
           return;
         }
-        void chooseMap({ longitude, latitude, label: w().found }).then(() =>
+        void chooseMap({ longitude, latitude, label: w().found }, "gps").then(() =>
           status(w().gpsHint),
         );
       },
@@ -489,11 +499,13 @@ export function mountParcelJourney(o: Options) {
       const accepted = candidate;
       cancel();
       o.applyParcel(accepted);
+      { const scene = o.getScene(); record({ type: "check", method: came.method, address: came.address, parcel: scene.parcel?.identifier ?? "", area: Math.round(parcelArea(scene)) }); }
       root.hidden = true;
       renderSummary();
       o.activate("houses");
     };
     card.querySelector<HTMLButtonElement>("[data-another]")!.onclick = () => {
+      came = { method: "map", address: "" };
       cancel();
       status(w().pickHint);
       picking = true;

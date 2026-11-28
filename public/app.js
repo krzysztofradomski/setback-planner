@@ -21,7 +21,7 @@ import { parseScene, serializeScene, encodeShare, decodeShare, plainShare, MAX_P
 import { polygonRelation, validRing, polygonArea, perpendicularClearance, pointLocation } from './core/geometry.ts';
 import { EKW_SEARCH, kwNumber, readRegister, registerSummary } from './core/land-register.ts';
 import { shareSearch } from './core/preview.ts';
-import { track } from './core/funnel.ts';
+import { track, record, setSource } from './core/funnel.ts';
 
 (async () => {
   // The owner's statistics live on their own page (/admin); old ?admin links go there.
@@ -144,7 +144,9 @@ import { track } from './core/funnel.ts';
   catch { enabledCatalogs=catalogRegistrations.map(r=>r.id); }
   let catalogRevision=0;const loadedCatalogModels=new Map();
   // Funnel steps; calls made before attribution is read (start-up) are skipped.
-  const funnelStep=name=>{try{track(name,attribution);}catch{/* not started yet */}};
+  const funnelStep=name=>track(name);
+  /** House model id of an item, for usage events ('custom' for a drawn house). */
+  const modelOf=it=>it?.catalog?.modelId??'custom';
   const houseLabel=()=>{const h=state.items.find(i=>i.type==='house'&&i.visible);if(!h)return '';return (h.catalog&&loadedCatalogModels.get(h.catalog.catalogId+':'+h.catalog.modelId)?.name)||h.name||'';};
   /** Query string of a share link: campaign keys stay, and the plot outline lets chat apps show a picture. */
   const linkSearch=()=>shareSearch(state,location.search,houseLabel());
@@ -188,13 +190,14 @@ import { track } from './core/funnel.ts';
     if(key===fitKey)return;fitKey=key;clearTimeout(fitTimer);
     const badges=[...document.querySelectorAll('.fit-badge[data-fit]')];if(!badges.length)return;
     const base=fitBase();
-    let fitting=0,done=0;
+    let fitting=0,done=0;const fitResults={};
     // ponytail: one design per tick keeps the page responsive while the placement search runs
     const step=i=>{fitTimer=setTimeout(async()=>{
       if(fitKey!==key)return;const badge=badges[i];if(!badge)return;
       const [catalogId,modelId]=badge.dataset.fit.split(':'),ok=await designFit(catalogId,modelId,base);
       if(fitKey!==key)return;
-      done++;if(ok)fitting++;
+      done++;if(ok)fitting++;fitResults[modelId]=ok==='yes'?'yes':ok?'alone':'no';
+      if(done===badges.length&&state.parcel?.identifier)record({type:'fit',parcel:state.parcel.identifier,results:{...fitResults}});
       badge.className='fit-badge '+(ok==='yes'?'fits':ok?'fits-alone':'no-fit');badge.textContent=ok==='yes'?bi('✓ Fits this parcel','✓ Mieści się na tej działce'):ok?bi('✓ Fits without the carport or garage','✓ Mieści się bez wiaty/garażu'):bi('✕ Too big for this parcel','✕ Za duży na tę działkę');
       const card=badge.closest('.catalog-card');if(!ok)card?.parentElement?.append(card);// fitting designs first
       const sum=$('#fit-summary');if(sum)sum.textContent=done===badges.length?bi(`${fitting} of ${badges.length} designs fit this parcel.`,`Na tej działce mieści się ${fitting} z ${badges.length} projektów.`):bi('Checking which designs fit…','Sprawdzam, które projekty się zmieszczą…');
@@ -231,7 +234,7 @@ import { track } from './core/funnel.ts';
           if(alone){items=items.filter(i=>i.id!==annex.id).map(i=>i.id===house.id?alone[0]:i);setTimeout(()=>toast(bi('Placed without the carport or garage: there is no room for both.','Ustawiono bez wiaty/garażu: na oba nie ma miejsca.')),1500);}
           else if(seated){const by=new Map(seated.map(i=>[i.id,i]));items=items.map(i=>by.get(i.id)??i);}
           else if(!replace){toast(lang==='pl'?'Ten projekt nie mieści się na działce z zachowaniem odległości od granic.':'This design does not fit on the parcel with the setbacks.');return;}}
-        snapshot();state.items=items;selected=item.id;buildPanel();render();if(chosen)funnelStep('house');toast(replace?(lang==='pl'?'Zmieniono projekt wybranego domu.':'Selected house design updated.'):(lang==='pl'?'Dodano dom w wolnym miejscu. Możesz go przesunąć.':'House added in a free position. Drag it to adjust.'));
+        snapshot();state.items=items;selected=item.id;buildPanel();render();if(chosen)funnelStep('house');record({type:'design',model:button.dataset.model||button.dataset.addModel,auto:!chosen});toast(replace?(lang==='pl'?'Zmieniono projekt wybranego domu.':'Selected house design updated.'):(lang==='pl'?'Dodano dom w wolnym miejscu. Możesz go przesunąć.':'House added in a free position. Drag it to adjust.'));
       }catch{toast(t('catalogError'));}finally{button.disabled=false;}
     });
     $('#catalog-models').querySelectorAll('[data-plan-src]').forEach(button=>button.onclick=()=>showCatalogPlan(button.dataset.planSrc,button.dataset.planName));
@@ -711,9 +714,9 @@ import { track } from './core/funnel.ts';
         panel.id='house-options';panel.open=true;
         panel.innerHTML=`<summary>${bi('House options','Opcje domu')}</summary><div class="field"><label for="house-parking">${bi('Parking beside the house','Parking przy domu')}</label><select id="house-parking">${[['none','None','Brak'],['carport','Carport','Wiata'],['garage','Garage','Garaż']].map(([v,en,pl])=>`<option value="${v}" ${houseParking(state.items,it)===v?'selected':''}>${bi(en,pl)}</option>`).join('')}</select></div><div class="house-option-grid">${[['fireplace','Fireplace','Kominek'],['recuperation','Heat recovery ventilation','Rekuperacja'],['solarPanels','Solar panels','Fotowoltaika'],['heatPump','Heat pump','Pompa ciepła']].map(([key,en,pl])=>`<label class="check"><input type="checkbox" data-house-option="${key}" ${options[key]?'checked':''}><span>${bi(en,pl)}</span></label>`).join('')}</div><p class="hint">${bi('Illustrative equipment and placement. In Top view, the roof is removed to show the fireplace and ventilation ducts. Confirm dimensions and installation layout with the manufacturer.','Urządzenia i położenie poglądowe. Widok Z góry odsłania kominek i przewody rekuperacji. Potwierdź wymiary i układ instalacji u producenta.')}</p><p class="house-option-status" role="status"></p>`;
         $('#architecture-options').before(panel);
-        panel.querySelectorAll('[data-house-option]').forEach(input=>input.onchange=()=>{snapshot();it.houseOptions={...resolveHouseOptions(it,exterior),[input.dataset.houseOption]:input.checked};render();});
+        panel.querySelectorAll('[data-house-option]').forEach(input=>input.onchange=()=>{snapshot();it.houseOptions={...resolveHouseOptions(it,exterior),[input.dataset.houseOption]:input.checked};render();record({type:'option',model:modelOf(it),name:input.dataset.houseOption,value:input.checked?'on':'off'});});
         $('#house-parking').onchange=e=>{
-          try{const items=setHouseParking(state.items,it.id,e.target.value,exterior,'o'+uid++);snapshot();state.items=items;buildPanel();render();}
+          try{const items=setHouseParking(state.items,it.id,e.target.value,exterior,'o'+uid++);snapshot();state.items=items;buildPanel();render();record({type:'option',model:modelOf(it),name:'parking',value:e.target.value});}
           catch{e.target.value=houseParking(state.items,it);panel.querySelector('[role=status]').textContent=bi('Unlock the house and its annex, and leave room in the object list.','Odblokuj dom i jego dobudówkę oraz zostaw miejsce na liście obiektów.');}
         };
       }
@@ -742,11 +745,11 @@ import { track } from './core/funnel.ts';
       bindNum('f-storeys',v=>it.architecture.storeys=Math.max(1,Math.min(3,Math.round(v))));
       bindNum('f-height',v=>it.architecture.height=Math.max(0.02,Math.min(30,v)));
       bindNum('f-pitch',v=>it.architecture.pitch=Math.max(0,Math.min(60,v)));
-      const setAppearance=(key,value)=>{snapshot();it.appearance={...it.appearance,[key]:value};render();};
+      const setAppearance=(key,value)=>{snapshot();it.appearance={...it.appearance,[key]:value};render();if(typeof value==='string')record({type:'finish',model:modelOf(it),part:key,value});};
       for(const key of ['facade','grout','roofColor','frameColor','doorColor','gutterColor','trimColor','layout','roofCovering']) $('#f-'+(key==='facade'?'facade':key)).onchange=e=>setAppearance(key,e.target.value);
       for(const key of ['tileWidth','tileHeight']) bindNum('f-'+key,v=>it.appearance={...it.appearance,[key]:Math.max(0.02,Math.min(3,v))});
       $('#f-wall').onchange=()=>{$('#f-wall-material').value=it.appearance.walls?.[$('#f-wall').value]||'';};
-      $('#f-wall-material').onchange=e=>{snapshot();const walls={...it.appearance.walls};if(e.target.value)walls[$('#f-wall').value]=e.target.value;else delete walls[$('#f-wall').value];it.appearance={...it.appearance,walls};render();};
+      $('#f-wall-material').onchange=e=>{snapshot();const walls={...it.appearance.walls};if(e.target.value)walls[$('#f-wall').value]=e.target.value;else delete walls[$('#f-wall').value];it.appearance={...it.appearance,walls};render();if(e.target.value)record({type:'finish',model:modelOf(it),part:'wall',value:e.target.value});};
       $('#f-original').onchange=e=>{originalAppearance=e.target.checked;render();};
       $('#f-reset-materials').onclick=()=>{snapshot();it.appearance=resetAppearance(it.appearance);render();};
       $('#f-reset-facade').onclick=()=>{snapshot();it.appearance=resetAppearance(it.appearance,'facade');render();};
@@ -1027,7 +1030,7 @@ import { track } from './core/funnel.ts';
 
   let quietTimer=0;
   function setStageMode(mode){
-    view3d=mode==='3d';mapActive=mode==='map';if(view3d)funnelStep('view3d');
+    view3d=mode==='3d';mapActive=mode==='map';if(view3d)funnelStep('view3d');if(mode!=='2d')record({type:'view',name:mode});
     if(!mapActive){mapPick=false;$('#map-pick').setAttribute('aria-pressed','false');}
     $('#viewer').hidden=!view3d;$('#sheet').toggleAttribute('hidden',mode!=='2d');$('#viewer-controls').hidden=!view3d;
     $('#parcel-map').hidden=!mapActive;$('#map-controls').hidden=!mapActive;$('#map-status').hidden=!mapActive;
@@ -1081,7 +1084,7 @@ import { track } from './core/funnel.ts';
   // Views start as a white model; the switch brings back colours and textures in the plan, map and 3D scene.
   const setColour=(on,save)=>{document.documentElement.dataset.colour=on?'on':'plain';viewer?.setPlain(!on);if(save)try{localStorage.setItem('setback-colour',on?'1':'0');}catch{/* private mode */}};
   $('#view-colour').checked=(()=>{try{return localStorage.getItem('setback-colour')==='1';}catch{return false;}})();setColour($('#view-colour').checked);
-  $('#view-colour').onchange=e=>setColour(e.target.checked,true);
+  $('#view-colour').onchange=e=>{setColour(e.target.checked,true);if(e.target.checked)record({type:'view',name:'colours'});};
   // Surroundings (orthophoto + neighbouring buildings) for georeferenced parcels; derived data, never saved.
   let contextKey='',lastContext=null,contextJob=Promise.resolve();
   const contextToggle=document.createElement('label');contextToggle.className='check';contextToggle.innerHTML='<input type="checkbox" id="view-context" checked><span data-bi="Surroundings|Otoczenie">'+bi('Surroundings','Otoczenie')+'</span>';$('#viewer-controls').append(contextToggle);
@@ -1149,6 +1152,7 @@ import { track } from './core/funnel.ts';
   // Toolbar: one camera group, the surroundings toggle, and a "more" menu for screenshot and low power.
   const cameraGroup=document.createElement('div');cameraGroup.className='camera-group';cameraGroup.setAttribute('role','group');cameraGroup.setAttribute('aria-label',bi('Camera','Kamera'));
   cameraGroup.append($('#view-axon'),$('#view-top'),focusButton,interiorButton,walkButton);
+  cameraGroup.addEventListener('click',e=>{const b=e.target.closest('button'),name=new Map([[$('#view-axon'),'axonometric'],[$('#view-top'),'top'],[focusButton,'focus'],[interiorButton,'interior'],[walkButton,'walk']]).get(b);if(name)record({type:'view',name});});
   const more=document.createElement('details');more.className='viewer-more';more.innerHTML='<summary aria-label="More">⋯</summary><div class="viewer-more-menu"></div>';
   more.querySelector('.viewer-more-menu').append($('#view-capture'),$('#view-video'),$('#view-low').closest('label'));
   // Season, weather and time of day: a chip that opens a small popover (same data as Garden → Season and sunlight).
@@ -1389,7 +1393,10 @@ import { track } from './core/funnel.ts';
   try{attribution=validateAttribution(JSON.parse(window.sessionStorage.getItem(ATTRIBUTION_KEY)??'null'));}catch{/* storage unavailable */}
   attribution=readAttribution(location.search,attribution);
   try{if(attribution)window.sessionStorage.setItem(ATTRIBUTION_KEY,JSON.stringify(attribution));}catch{/* in-memory attribution still works */}
+  setSource(attribution);
   funnelStep('visit');
+  {let referrer='';try{const r=document.referrer&&new URL(document.referrer);if(r&&r.host!==location.host)referrer=r.host;}catch{/* no referrer */}
+    record({type:'visit',device:matchMedia('(pointer:coarse)').matches?(innerWidth<768?'mobile':'tablet'):'desktop',lang:lang==='en'?'en':'pl',referrer});}
   workspace=mountWorkspace({initialTab:freshVisit?'parcel':'houses',onTab:tab=>{journey?.tabChanged(tab);if(tab==='garden')void syncGateEdges();if(tab==='project')renderLayoutReview();}});
   $('#viewer').addEventListener('pointerdown',()=>$('.stage').classList.add('viewer-quiet'));
   // Phone: a "Więcej" tab opens the most used actions, so nothing depends on the desktop header.
