@@ -294,9 +294,9 @@ export function readIdentify(json: string): Map<number, Record<string, string>[]
 
 /** Sources that failed this time, as [English, Polish] labels: the report offers to fetch them again and the worker
  *  does not cache an answer with gaps. */
-export function missingInsights(i: SiteInsights): [string, string][] {
+export function missingInsights(i: SiteInsights, osm = true): [string, string][] {
   const out: [string, string][] = [];
-  if (i.osm.status === 'error' || i.osm.source !== 'overpass') out.push(['OpenStreetMap: schools, kindergartens, shops, roads, power lines', 'OpenStreetMap: szkoły, przedszkola, sklepy, drogi, linie energetyczne']);
+  if (osm && (i.osm.status === 'error' || i.osm.source !== 'overpass')) out.push(['OpenStreetMap: schools, kindergartens, shops, roads, power lines', 'OpenStreetMap: szkoły, przedszkola, sklepy, drogi, linie energetyczne']);
   if (i.prices.status === 'error') out.push(['land prices (RCN)', 'ceny gruntów (RCN)']);
   if (!i.homes || i.homes.houses.status === 'error' || i.homes.flats.status === 'error') out.push(['house and flat prices (RCN)', 'ceny domów i mieszkań (RCN)']);
   if (i.listings.status === 'error') out.push(['listings (Otodom, OLX)', 'ogłoszenia (Otodom, OLX)']);
@@ -347,14 +347,16 @@ const overpass = ['https://overpass-api.de/api/interpreter', 'https://overpass.p
 const capitals: Record<string, string> = { dolnośląskie: 'Wrocław', 'kujawsko-pomorskie': 'Bydgoszcz', lubelskie: 'Lublin', lubuskie: 'Zielona Góra', łódzkie: 'Łódź', małopolskie: 'Kraków', mazowieckie: 'Warszawa', opolskie: 'Opole', podkarpackie: 'Rzeszów', podlaskie: 'Białystok', pomorskie: 'Gdańsk', śląskie: 'Katowice', świętokrzyskie: 'Kielce', 'warmińsko-mazurskie': 'Olsztyn', wielkopolskie: 'Poznań', zachodniopomorskie: 'Szczecin' };
 const browserHeaders = { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36', 'Accept-Language': 'pl-PL,pl;q=0.9' };
 
-export async function fetchSiteInsights(input: { point: P; ring: P[]; area: number }, fetcher: typeof fetch = fetch, options: { rspo?: string } = {}): Promise<SiteInsights> {
-  const { point, ring, area } = input, [lon, lat] = geographicPoint(point), [e, n] = point;
-  const get = async (url: string, init: RequestInit = {}, timeout = 20000) => { const r = await fetcher(url, { ...init, signal: AbortSignal.timeout(timeout) }); if (!r.ok) throw new Error('HTTP ' + r.status); const body = await r.text(); if (body.length > 8_000_000) throw new Error('Too large'); return body; };
+const getter = (fetcher: typeof fetch) => async (url: string, init: RequestInit = {}, timeout = 20000) => { const r = await fetcher(url, { ...init, signal: AbortSignal.timeout(timeout) }); if (!r.ok) throw new Error('HTTP ' + r.status); const body = await r.text(); if (body.length > 8_000_000) throw new Error('Too large'); return body; };
+/** The full OpenStreetMap answer from Overpass, asked apart from the rest: Overpass often takes most of a minute, and the
+ *  report should not wait for it (the main answer carries the vector-tile version meanwhile). */
+export async function fetchOsm(input: { point: P; ring: P[] }, fetcher: typeof fetch = fetch): Promise<SiteInsights['osm']> {
+  const { point, ring } = input, [lon, lat] = geographicPoint(point), get = getter(fetcher);
   const around = (r: number) => `(around:${r},${lat.toFixed(6)},${lon.toFixed(6)})`;
   // Two queries in parallel: the nearby one is quick; the wide railway search is slow on a busy server.
   const nearQuery = `[out:json][timeout:50];(way${around(250)}[highway];node${around(2500)}[highway=bus_stop];node${around(2500)}[public_transport=platform][bus=yes];way${around(1500)}[landuse=forest];way${around(1500)}[natural=wood];way${around(1500)}[waterway~"^(river|stream|canal)$"];way${around(1200)}[power~"^(line|minor_line)$"];nwr${around(3000)}[landuse~"^(industrial|landfill|quarry)$"];nwr${around(3000)}[man_made=wastewater_plant];nwr${around(1500)}[power~"^(substation|plant)$"];way${around(1500)}[highway~"^(motorway|trunk)$"];nwr${around(8000)}[aeroway=aerodrome];nwr${around(3000)}[amenity~"^(school|kindergarten|pharmacy|doctors|clinic)$"];nwr${around(3000)}[shop~"^(supermarket|convenience)$"];nwr${around(500)}[landuse=cemetery];nwr${around(500)}[amenity=grave_yard];nwr${around(2000)}["generator:source"=wind];nwr${around(2000)}[landuse=military];);out tags geom;way${around(200)}[building];out count;`;
   const wideQuery = `[out:json][timeout:50];node${around(15000)}[railway~"^(station|halt)$"];out;`;
-  // ponytail: 45 s budget across the mirrors so a busy Overpass never holds back prices and listings
+  // ponytail: mirrors in turn within 45 s; a slow first mirror can use it all (race them if that keeps failing)
   const deadline = Date.now() + 45000;
   const ask = async (query: string) => {
     for (const url of overpass) {
@@ -366,7 +368,12 @@ export async function fetchSiteInsights(input: { point: P; ring: P[]; area: numb
     throw new Error('Overpass unavailable');
   };
   const wideTask = ask(wideQuery).catch(() => [] as OsmElement[]);
-  const osmTask = Promise.all([ask(nearQuery), wideTask]).then(([near, wide]) => ({ elements: [...near, ...wide], source: 'overpass' as const }));
+  const [near, wide] = await Promise.all([ask(nearQuery), wideTask]);
+  return { ...readOsm([...near, ...wide], ring), source: 'overpass' };
+}
+
+export async function fetchSiteInsights(input: { point: P; ring: P[]; area: number }, fetcher: typeof fetch = fetch, options: { rspo?: string } = {}): Promise<SiteInsights> {
+  const { point, ring, area } = input, [lon, lat] = geographicPoint(point), [e, n] = point, get = getter(fetcher);
   // Vector tiles come from a CDN within a second or two: the fallback when Overpass is busy (3×3 z14 tiles, about 2 km around).
   const [tx, ty] = tileOf(lon, lat);
   const tilesTask = Promise.all([-1, 0, 1].flatMap(dx => [-1, 0, 1].map(async dy => {
@@ -491,9 +498,7 @@ export async function fetchSiteInsights(input: { point: P; ring: P[]; area: numb
     if (!unit) throw new Error('Commune not found in GUS');
     return readBdl(await json(`${base}/data/by-unit/${unit.id}?${Object.values(bdlVariables).map(v => 'var-id=' + v).join('&')}&format=json`), unit.name);
   });
-  const [overpassResult, tileResult, admin, prices, listings, solar, air, stats, homes, pog, geology, motion, asbestos, forestStand, schools, homeListings] = await Promise.allSettled([osmTask, tilesTask, adminTask, pricesTask, listingsTask, solarTask, airTask, statsTask, homesTask, pogTask, geologyTask, motionTask, asbestosTask, forestTask, schoolsTask, homeListingsTask]);
-  const osm = overpassResult.status === 'fulfilled' ? overpassResult : tileResult.status === 'fulfilled' ? { status: 'fulfilled' as const, value: { elements: tileResult.value, source: 'tiles' as const } } : overpassResult;
-  const elements = osm.status === 'fulfilled' ? osm.value.elements : [];
+  const [osm, admin, prices, listings, solar, air, stats, homes, pog, geology, motion, asbestos, forestStand, schools, homeListings] = await Promise.allSettled([tilesTask, adminTask, pricesTask, listingsTask, solarTask, airTask, statsTask, homesTask, pogTask, geologyTask, motionTask, asbestosTask, forestTask, schoolsTask, homeListingsTask]);
   // Drive times to the commune seat and the voivodeship capital, located with the GUGiK geocoder (stable, unlike Overpass).
   const names = admin.status === 'fulfilled' && admin.value ? [admin.value.commune.replace(/\s*\(.*\)$/, ''), capitals[admin.value.voivodeship]] : [];
   const places = (await Promise.all([...new Set(names.filter(Boolean))].map(async (name, i) => {
@@ -517,7 +522,7 @@ export async function fetchSiteInsights(input: { point: P; ring: P[]; area: numb
   return {
     retrievedAt: new Date().toISOString(),
     ...(admin.status === 'fulfilled' && admin.value ? { admin: admin.value } : {}),
-    osm: osm.status === 'fulfilled' ? { ...readOsm(elements, ring), source: osm.value.source } : { status: 'error', powerLines: [], nuisance: [] },
+    osm: osm.status === 'fulfilled' ? { ...readOsm(osm.value, ring), source: 'tiles' } : { status: 'error', powerLines: [], nuisance: [] },
     drives,
     prices: prices.status === 'fulfilled' ? prices.value : { status: 'error', radius, count: 0, sales: [] },
     listings: listings.status === 'fulfilled' ? listings.value : { status: 'error', searched: [], items: [] },

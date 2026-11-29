@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { fetchSiteData, parseSiteQuery } from '../public/core/site-data.ts';
-import { fetchSiteInsights, missingInsights, parseInsightsQuery } from '../public/core/site-insights.ts';
+import { fetchOsm, fetchSiteInsights, missingInsights, parseInsightsQuery } from '../public/core/site-insights.ts';
 import type { Env, User } from './types.ts';
 import { parsePreview, rasterPreview, encodePng, previewMeta, DEFAULT_PREVIEW } from '../public/core/preview.ts';
 import { funnelSteps, funnelSource, eventRequestSchema } from '../public/core/funnel.ts';
@@ -27,19 +27,28 @@ async function siteData(req: Request, env: Env, url: URL): Promise<Response> {
     return res;
 }
 // Surroundings, prices and listings (OpenStreetMap, OSRM, RCN, Otodom, OLX): fixed hosts only; the client sends a validated parcel ring.
-async function siteInsights(req: Request, env: Env): Promise<Response> {
+// ?part=osm answers the slow Overpass query alone; the main answer carries OpenStreetMap from vector tiles meanwhile.
+async function siteInsights(req: Request, env: Env, url: URL): Promise<Response> {
     let input: ReturnType<typeof parseInsightsQuery>;
-    const body = await jsonBody(req);
+    const body = await jsonBody(req), osm = url.searchParams.get('part') === 'osm';
     try { input = parseInsightsQuery(body); }
     catch { fail(400, 'Invalid parcel'); }
     const round = (p: number[]) => p.map(v => Math.round(v)).join(',');
     // Bump together with SITE_CACHE in public/app.js when the answer's shape changes.
-    const key = new Request('https://site.cache/insights/v9?k=' + await digest(round(input!.point) + '|' + Math.round(input!.area) + '|' + input!.ring.map(round).join(';')));
+    const key = new Request(`https://site.cache/insights/v10${osm ? '-osm' : ''}?k=` + await digest(round(input!.point) + '|' + Math.round(input!.area) + '|' + input!.ring.map(round).join(';')));
     const cache = (caches as unknown as { default: Cache }).default, hit = await cache.match(key);
     if (hit)
         return hit;
-    await rate(env, 'insights:' + req.headers.get('CF-Connecting-IP'), 30, 3600000);
-    const data = await fetchSiteInsights(input!, fetch, { rspo: env.RSPO_USER && env.RSPO_PASSWORD ? `${env.RSPO_USER}:${env.RSPO_PASSWORD}` : undefined }), complete = !missingInsights(data).length;
+    await rate(env, (osm ? 'osm:' : 'insights:') + req.headers.get('CF-Connecting-IP'), 30, 3600000);
+    let data: unknown, complete: boolean;
+    if (osm) {
+        const o = await fetchOsm(input!).catch(() => ({ status: 'error' as const, powerLines: [], nuisance: [] }));
+        data = { osm: o }; complete = o.status === 'ok';
+    }
+    else {
+        const d = await fetchSiteInsights(input!, fetch, { rspo: env.RSPO_USER && env.RSPO_PASSWORD ? `${env.RSPO_USER}:${env.RSPO_PASSWORD}` : undefined });
+        data = d; complete = !missingInsights(d, false).length;
+    }
     const res = new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json', 'Cache-Control': complete ? 'public, max-age=43200' : 'no-store', 'X-Content-Type-Options': 'nosniff' } });
     // An answer with any failed source is not cached, so the next report (or the report's retry button) asks again.
     if (complete)
@@ -129,7 +138,7 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
     if (path === '/api/site-data' && method === 'GET')
         return siteData(req, env, url);
     if (path === '/api/site-insights' && method === 'POST')
-        return siteInsights(req, env);
+        return siteInsights(req, env, url);
     if (path === '/api/plan-pick' && method === 'POST')
         return planPick(req, env);
     if (path === '/api/pdf-text' && method === 'POST')

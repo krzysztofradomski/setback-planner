@@ -60,6 +60,8 @@ test('failed sources are listed for the retry button and keep the answer out of 
   assert.deepEqual(missingInsights(base),[]);
   const broken=missingInsights({...base,osm:{...base.osm,source:'tiles'},air:undefined,asbestos:{status:'error',count:0,onParcel:false}});
   assert.deepEqual(broken.map(x=>x[1]),['OpenStreetMap: szkoły, przedszkola, sklepy, drogi, linie energetyczne','jakość powietrza (GIOŚ)','baza azbestowa']);
+  // The main answer carries tile-based OpenStreetMap: it is complete without Overpass, which comes in its own request.
+  assert.deepEqual(missingInsights({...base,osm:{...base.osm,source:'tiles'}},false),[]);
 });
 
 test('RSPO: active kindergartens and primary schools, nearest first, measured to the parcel',()=>{

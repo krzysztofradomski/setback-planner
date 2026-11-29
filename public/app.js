@@ -444,7 +444,7 @@ import { track, record, setSource } from './core/funnel.ts';
   let viewer = null, view3d = false, parcelMap = null, mapActive = false;
   let originalAppearance = false;
   let C = compute();
-  let siteData=null,siteJob=Promise.resolve(),insightsJob=Promise.resolve(),siteKey='',siteTimer=0,siteState='idle',sitePanel=null,sitePrefetch={key:'',job:null},insightsPrefetch={key:'',job:null},siteInsights={key:'',data:null},terrainPrefetch={key:'',job:null};
+  let siteData=null,siteJob=Promise.resolve(),insightsJob=Promise.resolve(),siteKey='',siteTimer=0,siteState='idle',sitePanel=null,sitePrefetch={key:'',job:null},insightsPrefetch={ins:{key:'',job:null},osm:{key:'',job:null}},siteInsights={key:'',data:null},siteOsm={key:'',state:'idle',osm:null},reportRefresh=null,terrainPrefetch={key:'',job:null};
   const parcelRing=()=>{const o=state.coordinates.projected.origin;return state.plot.map(p=>[o.x+p.x,o.y-p.y]);};
   /** Distance from the parcel to each utility network drawn on its GESUT layer image (1 m per pixel). */
   async function readNetworks(d,key){
@@ -459,7 +459,7 @@ import { track, record, setSource } from './core/funnel.ts';
   /** Roads, transit, prices and listings from the worker (OpenStreetMap, OSRM, RCN, Otodom, OLX). */
   // Raw registry and area answers stay in localStorage for a day, keyed by the parcel frame; the oldest go first when it is full.
   // Bump with the worker's insights cache key (worker/index.ts) whenever the answer's shape changes, so old answers are not reused.
-  const SITE_CACHE='site-cache-v9',DAY_MS=864e5;
+  const SITE_CACHE='site-cache-v10',DAY_MS=864e5;
   try{for(const k of Object.keys(localStorage))if(k.startsWith('site-cache-')&&k!==SITE_CACHE)localStorage.removeItem(k);}catch{/* storage off */}
   const cacheAll=()=>{try{const all=JSON.parse(localStorage.getItem(SITE_CACHE)||'{}');for(const k of Object.keys(all))if(!(Date.now()-all[k].at<DAY_MS))delete all[k];return all;}catch{return {};}};
   const cacheGet=(kind,key)=>cacheAll()[kind+'|'+key]?.data??null;
@@ -468,21 +468,35 @@ import { track, record, setSource } from './core/funnel.ts';
     while(entries.length){try{localStorage.setItem(SITE_CACHE,JSON.stringify(Object.fromEntries(entries)));return;}catch{entries=entries.slice(0,-1);}}
   }
   const ringOf=scene=>{const o=scene.coordinates.projected.origin;return scene.plot.map(p=>[o.x+p.x,o.y-p.y]);};
-  /** The area analysis for a parcel frame: one request shared by the preview, the confirmed parcel and the report.
+  /** The area analysis for a parcel frame, in two requests shared by the preview, the confirmed parcel and the report:
+   *  'ins' (everything, OpenStreetMap from vector tiles; seconds) and 'osm' (Overpass's full answer; often most of a minute).
    *  Complete answers are cached for a day; `fresh` (the report's retry) always asks the server again. */
-  function insightsFetch(key,body,fresh=false){
-    if(fresh||insightsPrefetch.key!==key){
-      const hit=fresh?null:cacheGet('ins',key);
-      insightsPrefetch={key,job:hit?Promise.resolve(hit):window.fetch('/api/site-insights',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+  function insightsFetch(key,body,fresh=false,part='ins'){
+    if(fresh||insightsPrefetch[part].key!==key){
+      const hit=fresh?null:cacheGet(part,key);
+      insightsPrefetch[part]={key,job:hit?Promise.resolve(hit):window.fetch('/api/site-insights'+(part==='osm'?'?part=osm':''),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
         .then(r=>{if(!r.ok)throw new Error('insights');return r.json();})
-        .then(async d=>{const {missingInsights}=await import('./core/site-insights.ts');if(!missingInsights(d).length)cachePut('ins',key,d);return d;})};
+        .then(async d=>{const {missingInsights}=await import('./core/site-insights.ts');if(part==='osm'?d.osm?.status==='ok':!missingInsights(d,false).length)cachePut(part,key,d);return d;})};
     }
-    const job=insightsPrefetch.job;job.catch(()=>{if(insightsPrefetch.job===job)insightsPrefetch={key:'',job:null};});return job;
+    const job=insightsPrefetch[part].job;job.catch(()=>{if(insightsPrefetch[part].job===job)insightsPrefetch[part]={key:'',job:null};});return job;
   }
-  /** Fetches the area analysis of the current parcel and attaches it to the registry data, whichever of the two arrives first. */
-  async function readInsights(key,fresh=false){
+  /** Shows the area analysis (with Overpass's OpenStreetMap once it is in) in the site panel and an open report. */
+  function showInsights(){
+    if(!siteInsights.data)return;
+    if(siteOsm.key===siteInsights.key&&siteOsm.osm)siteInsights.data={...siteInsights.data,osm:siteOsm.osm};
+    if(siteData){siteData.insights=siteInsights.data;renderSitePanel();}
+    reportRefresh?.();
+  }
+  /** Fetches the area analysis of the current parcel and attaches it to the registry data, whichever arrives first.
+   *  Resolves with the main answer; Overpass's answer follows on its own and replaces the tile-based OpenStreetMap part. */
+  async function readInsights(key,fresh=false,osmFresh=fresh){
     const frame=siteFrame(state);if(!frame||frame.query!==key)return;
-    try{const d=await insightsFetch(key,{point:frame.point,ring:parcelRing(),area:parcelArea(state)},fresh);if(siteKey!==key)return;siteInsights={key,data:d};if(siteData){siteData.insights=d;renderSitePanel();}}catch{/* report without insights */}
+    const body={point:frame.point,ring:parcelRing(),area:parcelArea(state)};
+    if(osmFresh||siteOsm.key!==key||siteOsm.state==='error'){
+      siteOsm={key,state:'loading',osm:null};
+      insightsFetch(key,body,osmFresh,'osm').then(d=>d.osm?.status==='ok'?d.osm:null,()=>null).then(osm=>{if(siteOsm.key!==key)return;siteOsm={key,state:osm?'ok':'error',osm};if(siteInsights.key===key)showInsights();});
+    }
+    try{const d=await insightsFetch(key,body,fresh);if(siteKey!==key)return;siteInsights={key,data:d};showInsights();}catch{/* report without insights */}
   }
   /** Decodes the plan's building-line image and measures each edge's line distance (see buildingLineSetbacks). */
   async function readPlanLines(d,key){
@@ -1339,11 +1353,11 @@ import { track, record, setSource } from './core/funnel.ts';
     const wait=ms=>new Promise(r=>setTimeout(r,ms)),frames=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
     // The report opens at once with its stages listed: gathering 3D shots, registry data and the AI analysis can take a minute.
     const dialog=$('#report-dialog'),progress=$('#report-progress'),frame=$('#report-frame'),now=$('#report-now');
-    const stages=[bi('3D views','Zdjęcia 3D'),bi('Terrain','Ukształtowanie terenu'),bi('Official registry data','Dane z rejestrów publicznych'),bi('Area analysis (AI, up to a minute)','Analiza okolicy (AI, do minuty)')];
+    const stages=[bi('3D views','Zdjęcia 3D'),bi('Terrain','Ukształtowanie terenu'),bi('Official registry data','Dane z rejestrów publicznych'),bi('Area analysis','Analiza okolicy')];
     const stage=i=>{progress.querySelector('ol').innerHTML=stages.map((n,j)=>`<li class="${j<i?'done':j===i?'now':'later'}">${esc(n)}</li>`).join('');};
     let skip,closed=false;const skipped=new Promise(r=>{skip=r;});
     progress.querySelector('b').textContent=bi('Preparing the full report…','Przygotowuję pełny raport…');now.textContent=bi('Show the report now','Pokaż raport teraz');now.hidden=true;now.onclick=()=>skip();
-    progress.hidden=false;frame.hidden=true;$('#report-print').disabled=true;$('#report-retry').hidden=true;$('#report-missing').textContent='';stage(0);dialog.addEventListener('close',()=>{closed=true;skip();},{once:true});dialog.showModal();
+    progress.hidden=false;frame.hidden=true;$('#report-print').disabled=true;$('#report-retry').hidden=true;$('#report-missing').textContent='';stage(0);dialog.addEventListener('close',()=>{closed=true;reportRefresh=null;skip();},{once:true});dialog.showModal();
     try{
       const {projectReport}=await import('./core/reports.ts'),previous=view3d?'3d':mapActive?'map':'2d';
       let shots=[],scene=reportScene();
@@ -1358,18 +1372,22 @@ import { track, record, setSource } from './core/funnel.ts';
       if(state.coordinates.projected&&!state.terrain){try{scene={...scene,terrain:terrainPrefetch.key===siteKey&&terrainPrefetch.job?await terrainPrefetch.job:await (await import('./core/terrain.ts')).sampleTerrain(state)};}catch{/* report without terrain */}}
       if(closed)return;stage(2);now.hidden=false;
       await Promise.race([siteJob,wait(25000),skipped]);if(closed)return;stage(3);
-      if(siteData?.insights?.osm?.status==='error')insightsJob=readInsights(siteKey,true);await Promise.race([insightsJob,wait(60000),skipped]);
+      // OpenStreetMap from Overpass is not waited for: the report opens with the tile version and redraws when it arrives.
+      if(siteOsm.key===siteKey&&siteOsm.state==='error')void readInsights(siteKey,false,true);await Promise.race([insightsJob,wait(60000),skipped]);
       if(closed)return;
       // Public services often fail once and answer the second time: list what is missing and offer to fetch it again.
       const {missingInsights}=await import('./core/site-insights.ts'),retry=$('#report-retry');
       const show=()=>{
         frame.srcdoc=projectReport(scene,lang,new Date().toISOString(),{screenshots:shots,neighbours:lastContext?.buildings.length?lastContext.buildings:undefined,exteriorFor,site:siteData??undefined});
         progress.hidden=true;frame.hidden=false;$('#report-print').disabled=false;
-        const missing=[...(siteState==='error'?[bi('official registry data','dane z rejestrów publicznych')]:[]),...(siteData?.insights?missingInsights(siteData.insights).map(([en,pl])=>bi(en,pl)):siteData?[bi('area analysis','analiza okolicy')]:[])];
+        const osmLoading=siteOsm.key===siteKey&&siteOsm.state==='loading';
+        const missing=[...(siteState==='error'?[bi('official registry data','dane z rejestrów publicznych')]:[]),...(siteData?.insights?missingInsights(siteData.insights,!osmLoading).map(([en,pl])=>bi(en,pl)):siteData?[bi('area analysis','analiza okolicy')]:[])];
         retry.hidden=!missing.length;retry.disabled=false;retry.textContent=bi(`Fetch missing data again (${missing.length})`,`Pobierz brakujące dane ponownie (${missing.length})`);
-        $('#report-missing').textContent=missing.length?bi('Missing this time: ','Tym razem brak: ')+missing.join('; '):'';
+        $('#report-missing').textContent=[osmLoading?bi('OpenStreetMap is still loading and will be added here.','Dane OpenStreetMap jeszcze się wczytują i pojawią się tutaj.'):'',missing.length?bi('Missing this time: ','Tym razem brak: ')+missing.join('; '):''].filter(Boolean).join(' ');
       };
       show();
+      // Overpass's answer redraws the open report in place, keeping the reader's scroll position.
+      reportRefresh=()=>{if(!dialog.open||frame.hidden)return;const y=frame.contentWindow?.scrollY??0;frame.addEventListener('load',()=>frame.contentWindow?.scrollTo(0,y),{once:true});show();};
       retry.onclick=async()=>{
         retry.disabled=true;progress.hidden=false;frame.hidden=true;now.hidden=true;$('#report-print').disabled=true;progress.querySelector('b').textContent=bi('Fetching the missing data…','Pobieram brakujące dane…');
         if(siteState==='error'){stage(2);siteKey='';syncSiteData();await Promise.race([siteJob,wait(30000)]);}
@@ -1499,7 +1517,7 @@ import { track, record, setSource } from './core/funnel.ts';
   async function journeyMap(point){await $('#view-map').onclick();if(!parcelMap||!mapActive)throw new Error('Map unavailable');await parcelMap.ready;$('#map-cadastre').checked=true;parcelMap.setCadastre(true);if(point)parcelMap.focusLocation(point.longitude,point.latitude,point.label);}
   journey=mountParcelJourney({container:parcelPanel,stage:$('.stage'),fresh:freshVisit,language:()=>lang,getScene:()=>state,onIntroEnd:()=>{entryPending=false;requestAnimationFrame(()=>{fit();renderSheet();});},onExploreExample:()=>{freshScene=false;entryPending=false;exampleHouse();},
     lookupId:async id=>(await import('./core/uldk.ts')).lookupParcel(id),lookupAt:async(longitude,latitude)=>(await import('./core/uldk.ts')).lookupParcelAt(longitude,latitude),
-    showMap:journeyMap,showPreview:parcel=>{if(parcel){const sc=parseScene({...state,...parcel,items:[],terrain:undefined}),f=siteFrame(sc);if(f){siteFetch(f.query).catch(()=>{});insightsFetch(f.query,{point:f.point,ring:ringOf(sc),area:parcelArea(sc)}).catch(()=>{});}}if(parcelMap){parcelMap.clearLocation();parcelMap.update(parcel?parseScene({...state,...parcel,items:[],terrain:undefined}):state);if(parcel)parcelMap.fitProject();}},
+    showMap:journeyMap,showPreview:parcel=>{if(parcel){const sc=parseScene({...state,...parcel,items:[],terrain:undefined}),f=siteFrame(sc);if(f){siteFetch(f.query).catch(()=>{});const b={point:f.point,ring:ringOf(sc),area:parcelArea(sc)};insightsFetch(f.query,b).catch(()=>{});insightsFetch(f.query,b,false,'osm').catch(()=>{});}}if(parcelMap){parcelMap.clearLocation();parcelMap.update(parcel?parseScene({...state,...parcel,items:[],terrain:undefined}):state);if(parcel)parcelMap.fitProject();}},
     applyParcel:parcel=>{entryPending=false;funnelStep('parcel');const next=parseScene({...state,...parcel,items:freshScene?[]:state.items,terrain:undefined});next.items=fitItemsToParcel(next);next.fences=next.fences.filter(f=>f.id!==BOUNDARY_FENCE_ID);{const f=boundaryFence(next.plot,facingEdge(next.plot,next.items.find(x=>x.type==='house')),bi('Boundary fence','Ogrodzenie działki'));if(f&&next.fences.length<12)next.fences.unshift(f);}applyPlan(next,t('planLoaded'));void gateToStreet();void ensureStreet();freshScene=false;setStageMode('2d');fit();render();if(!state.items.some(i=>i.type==='house'))void autoPlaceHouse();requestAnimationFrame(()=>{fit();renderSheet();});},activate:tab=>workspace.activate(tab),
     pickMap:()=>{mapPick=true;$('#map-pick').setAttribute('aria-pressed','true');},stopPicking:()=>{mapPick=false;$('#map-pick').setAttribute('aria-pressed','false');},
     showTopic:async topic=>{workspace.activate('parcel');await journeyMap();const ids={planning:['planning'],water:['flood','groundwater'],utilities:['utilities'],nature:['environment'],ground:['relief','landslides','mining','wells']}[topic];for(const id of mapOverlayIds){const enabled=ids.includes(id);$('#map-'+id).checked=enabled;parcelMap.setOverlay(id,enabled);}},reviewLayout:renderLayoutReview});
