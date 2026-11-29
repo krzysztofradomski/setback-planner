@@ -26,6 +26,8 @@ export interface SiteInsights {
   stats?: { unit: string; population: Stat[]; dwellings: Stat[]; migration: Stat[]; buildMonths: Stat[]; investment?: Stat[]; businesses?: Stat[]; newBusinesses?: Stat[]; closedBusinesses?: Stat[] };
   drives: (Near & { km: number; minutes: number })[];
   prices: { status: 'ok' | 'none' | 'error'; radius: number; count: number; median?: number; q1?: number; q3?: number; estimate?: number; buildingOnly?: boolean; sales: Sale[]; trend?: YearMedian[]; basis?: 'year' | 'recent' };
+  /** Otodom and OLX: houses and flats for sale in the commune, with median asking prices. */
+  homeListings?: { houses: AskingSummary; flats: AskingSummary };
   /** RSPO (register of schools): nearest kindergartens and primary schools in the parcel's county. 'off' without API credentials. */
   schools?: { status: 'found' | 'none' | 'error' | 'off'; kindergartens: School[]; primary: School[] };
   /** General plan of the commune (POG): the zone at the parcel with its limits; adopted plans first, else the draft. */
@@ -45,6 +47,8 @@ export interface SiteInsights {
 
 /** One institution from RSPO, measured to the parcel. */
 export interface School { name: string; kind: string; distance: number; place?: string; pupils?: number; nonPublic?: boolean; rspo?: number }
+/** Asking prices of current listings: medians over ads with a price (per m² where the ad gives an area). */
+export interface AskingSummary { status: 'ok' | 'none' | 'error'; count: number; medianPrice?: number; medianPerM2?: number; items: Listing[] }
 export interface PogZone { layer: string; title: string; fields: Record<string, string> }
 export interface HomeSummary { status: 'ok' | 'none' | 'error'; count: number; median?: number; q1?: number; q3?: number; trend: YearMedian[]; sales: HomeSale[] }
 
@@ -263,6 +267,14 @@ export function readRspo(items: unknown[], ring: P[]): { kindergartens: School[]
   const top = (xs: School[]) => xs.sort((a, b) => a.distance - b.distance).slice(0, 5);
   return { kindergartens: top(kindergartens), primary: top(primary) };
 }
+/** Median asking prices of house or flat ads. Implausible ads (a parking space sold as a flat, a typo price) are dropped:
+ *  flats 2 000–40 000 zł/m², houses 50 000 zł – 20 mln zł and 1 000–30 000 zł/m² where the area is known. */
+export function askingSummary(items: Listing[], kind: 'houses' | 'flats'): AskingSummary {
+  const ok = items.filter(l => l.price && (kind === 'flats' ? !!l.perM2 && l.perM2 >= 2000 && l.perM2 <= 40000 : l.price >= 50000 && l.price <= 2e7 && (!l.perM2 || (l.perM2 >= 1000 && l.perM2 <= 30000))));
+  if (!ok.length) return { status: 'none', count: 0, items: [] };
+  const per = ok.filter(l => l.perM2).map(l => l.perM2!);
+  return { status: 'ok', count: ok.length, medianPrice: Math.round(median(ok.map(l => l.price!)) / 1000) * 1000, ...(per.length ? { medianPerM2: Math.round(median(per)) } : {}), items: ok.slice(0, 8) };
+}
 const pogSkip = /^(O usłudze|Przestrzeń nazw|Lokalny id|Wersja id|Początek wersji obiektu|Koniec wersji obiektu|Nazwa alternatywna)$/;
 export function readPog(html: string): PogZone[] {
   const text = (h: string) => h.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
@@ -288,6 +300,7 @@ export function missingInsights(i: SiteInsights): [string, string][] {
   if (i.prices.status === 'error') out.push(['land prices (RCN)', 'ceny gruntów (RCN)']);
   if (!i.homes || i.homes.houses.status === 'error' || i.homes.flats.status === 'error') out.push(['house and flat prices (RCN)', 'ceny domów i mieszkań (RCN)']);
   if (i.listings.status === 'error') out.push(['listings (Otodom, OLX)', 'ogłoszenia (Otodom, OLX)']);
+  if (!i.homeListings || i.homeListings.houses.status === 'error' || i.homeListings.flats.status === 'error') out.push(['house and flat listings (Otodom, OLX)', 'ogłoszenia domów i mieszkań (Otodom, OLX)']);
   if (!i.solar) out.push(['solar energy (PVGIS)', 'energia słoneczna (PVGIS)']);
   if (!i.air) out.push(['air quality (GIOŚ)', 'jakość powietrza (GIOŚ)']);
   if (!i.stats) out.push(['commune statistics (GUS)', 'statystyki gminy (GUS)']);
@@ -423,17 +436,18 @@ export async function fetchSiteInsights(input: { point: P; ring: P[]; area: numb
   });
   const homesTask = Promise.allSettled([rcn('budynki', ['BUD_RODZAJ', 'mieszkalny'], ['NIER_RODZAJ', 'nieruchomoscGruntowaZabudowana']), rcn('lokale', ['LOK_FUNKCJA', 'mieszkalna'])])
     .then(([houses, flats]) => ({ houses: houses.status === 'fulfilled' ? homeSummary(readRcnHomes(houses.value, 'houses'), 'houses') : { status: 'error' as const, count: 0, trend: [], sales: [] }, flats: flats.status === 'fulfilled' ? homeSummary(readRcnHomes(flats.value, 'flats'), 'flats') : { status: 'error' as const, count: 0, trend: [], sales: [] } }));
-  const listingsTask = adminTask.then(async admin => {
-    if (!admin) throw new Error('No admin names');
-    const [v, c, g, r] = [admin.voivodeship, admin.county, admin.commune, admin.region].map(slug), searched: string[] = [], items: Listing[] = [];
+  // Listings on Otodom and OLX for one property kind: Otodom by the place's address path, OLX by place name within ~5 km
+  // (OLX falls back to wider results, so ads with a map pin further than 10 km are dropped).
+  const portals = async (otodomKind: string, olxKind: string, otodomPaths: string[], olxPlaces: string[], admin: NonNullable<SiteInsights['admin']>, villagePath?: string) => {
+    const searched: string[] = [], items: Listing[] = [];
     // ponytail: portal slugs are guessed from the registry names (village, then commune); a miss just means no listings
-    for (const path of [`${v}/${c}/${g}/${r}`, `${v}/${c}/${g}`]) {
-      const url = `https://www.otodom.pl/pl/wyniki/sprzedaz/dzialka/${path}?limit=36`;
-      // The village-level search lists plots in that village only.
-      try { const found = readOtodom(await get(url, { headers: browserHeaders })).map(l => ({ ...l, place: l.place ?? (path.endsWith('/' + r) ? admin.region : undefined) })); searched.push(url); if (found.length) { items.push(...found); break; } } catch { /* blocked or no such place */ }
+    for (const path of otodomPaths) {
+      const url = `https://www.otodom.pl/pl/wyniki/sprzedaz/${otodomKind}/${path}?limit=36`;
+      // The village-level search lists ads in that village only.
+      try { const found = readOtodom(await get(url, { headers: browserHeaders })).map(l => ({ ...l, place: l.place ?? (path === villagePath ? admin.region : undefined) })); searched.push(url); if (found.length) { items.push(...found); break; } } catch { /* blocked or no such place */ }
     }
-    for (const place of [r, g]) {
-      const url = `https://www.olx.pl/nieruchomosci/dzialki/sprzedaz/${place}/?search%5Bdist%5D=5`;
+    for (const place of olxPlaces) {
+      const url = `https://www.olx.pl/nieruchomosci/${olxKind}/sprzedaz/${place}/?search%5Bdist%5D=5`;
       try {
         const found = readOlx(await get(url, { headers: browserHeaders }));
         searched.push(url);
@@ -442,9 +456,22 @@ export async function fetchSiteInsights(input: { point: P; ring: P[]; area: numb
       } catch { /* blocked or no such place */ }
     }
     if (!searched.length) throw new Error('Portals unavailable');
-    const unique = items.filter((l, i) => items.findIndex(x => x.url === l.url) === i);
+    return { searched, items: items.filter((l, i) => items.findIndex(x => x.url === l.url) === i) };
+  };
+  const listingsTask = adminTask.then(async admin => {
+    if (!admin) throw new Error('No admin names');
+    const [v, c, g, r] = [admin.voivodeship, admin.county, admin.commune, admin.region].map(slug);
+    const { searched, items: unique } = await portals('dzialka', 'dzialki', [`${v}/${c}/${g}/${r}`, `${v}/${c}/${g}`], [r, g], admin, `${v}/${c}/${g}/${r}`);
     const match = unique.find(l => l.area && Math.abs(l.area - area) / area < 0.03 && (l.distance === undefined ? !!l.place && slug(l.place) === r : l.distance < 1500));
     return { status: unique.length ? 'ok' as const : 'none' as const, searched, items: unique.slice(0, 20), ...(match ? { match } : {}) };
+  });
+  // Houses and flats for sale in the commune: asking prices give the present market next to the notarial prices.
+  const homeListingsTask = adminTask.then(async admin => {
+    if (!admin) throw new Error('No admin names');
+    const [v, c, g, r] = [admin.voivodeship, admin.county, admin.commune, admin.region].map(slug);
+    const [houses, flats] = await Promise.allSettled([portals('dom', 'domy', [`${v}/${c}/${g}`], [r, g], admin), portals('mieszkanie', 'mieszkania', [`${v}/${c}/${g}`], [r, g], admin)]);
+    const sum = (x: typeof houses, kind: 'houses' | 'flats') => x.status === 'fulfilled' ? askingSummary(x.value.items, kind) : { status: 'error' as const, count: 0, items: [] };
+    return { houses: sum(houses, 'houses'), flats: sum(flats, 'flats') };
   });
   // No Accept header: GIOŚ answers 406 to application/json (it serves JSON-LD); BDL gets format=json in the URL.
   const json = async (url: string, timeout = 20000) => JSON.parse(await get(url, { headers: { 'User-Agent': 'setback-planner/1.0' } }, timeout));
@@ -464,7 +491,7 @@ export async function fetchSiteInsights(input: { point: P; ring: P[]; area: numb
     if (!unit) throw new Error('Commune not found in GUS');
     return readBdl(await json(`${base}/data/by-unit/${unit.id}?${Object.values(bdlVariables).map(v => 'var-id=' + v).join('&')}&format=json`), unit.name);
   });
-  const [overpassResult, tileResult, admin, prices, listings, solar, air, stats, homes, pog, geology, motion, asbestos, forestStand, schools] = await Promise.allSettled([osmTask, tilesTask, adminTask, pricesTask, listingsTask, solarTask, airTask, statsTask, homesTask, pogTask, geologyTask, motionTask, asbestosTask, forestTask, schoolsTask]);
+  const [overpassResult, tileResult, admin, prices, listings, solar, air, stats, homes, pog, geology, motion, asbestos, forestStand, schools, homeListings] = await Promise.allSettled([osmTask, tilesTask, adminTask, pricesTask, listingsTask, solarTask, airTask, statsTask, homesTask, pogTask, geologyTask, motionTask, asbestosTask, forestTask, schoolsTask, homeListingsTask]);
   const osm = overpassResult.status === 'fulfilled' ? overpassResult : tileResult.status === 'fulfilled' ? { status: 'fulfilled' as const, value: { elements: tileResult.value, source: 'tiles' as const } } : overpassResult;
   const elements = osm.status === 'fulfilled' ? osm.value.elements : [];
   // Drive times to the commune seat and the voivodeship capital, located with the GUGiK geocoder (stable, unlike Overpass).
@@ -501,6 +528,7 @@ export async function fetchSiteInsights(input: { point: P; ring: P[]; area: numb
     asbestos: asbestos.status === 'fulfilled' ? asbestos.value : { status: 'error', count: 0, onParcel: false },
     forestStand: forestStand.status === 'fulfilled' ? forestStand.value : { status: 'error' },
     schools: schools.status === 'fulfilled' ? schools.value : { status: 'error', kindergartens: [], primary: [] },
+    homeListings: homeListings.status === 'fulfilled' ? homeListings.value : { houses: { status: 'error', count: 0, items: [] }, flats: { status: 'error', count: 0, items: [] } },
     ...(solar.status === 'fulfilled' ? { solar: solar.value } : {}),
     ...(air.status === 'fulfilled' ? { air: air.value } : {}),
     ...(stats.status === 'fulfilled' ? { stats: stats.value } : {}),

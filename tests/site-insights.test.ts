@@ -1,5 +1,5 @@
 import{test}from'node:test';import assert from'node:assert/strict';
-import{tileElements,readRcn,priceSummary,readRcnHomes,homeSummary,yearTrend,readPog,readIdentify,missingInsights,readRspo,readOsm,readOtodom,readOlx,distanceToParcel,pointsToParcel,parseInsightsQuery,slug}from'../public/core/site-insights.ts';
+import{tileElements,readRcn,priceSummary,readRcnHomes,homeSummary,yearTrend,readPog,readIdentify,missingInsights,readRspo,askingSummary,readOsm,readOtodom,readOlx,distanceToParcel,pointsToParcel,parseInsightsQuery,slug}from'../public/core/site-insights.ts';
 import{soilClasses}from'../public/core/report-insights.ts';
 import{geographicPoint as geo}from'../public/core/geospatial.ts';
 import{projectReport}from'../public/core/reports.ts';
@@ -56,7 +56,7 @@ test('general plan zones, PIG identify answers and protection zones are read',()
 
 test('failed sources are listed for the retry button and keep the answer out of the cache',()=>{
   const ok={status:'ok' as const},base={retrievedAt:'',osm:{status:'ok' as const,source:'overpass' as const,powerLines:[],nuisance:[]},drives:[],prices:{...ok,radius:1500,count:1,sales:[]},listings:{...ok,searched:[],items:[]},homes:{houses:{...ok,count:1,trend:[],sales:[]},flats:{...ok,count:1,trend:[],sales:[]}},
-    solar:{kwhPerKwp:1,angle:1,azimuth:0,database:'',years:''},air:{station:'',distance:1,index:'',at:''},stats:{unit:'',population:[],dwellings:[],migration:[],buildMonths:[]},pog:{status:'none' as const,zones:[]},geology:{status:'found' as const},motion:{status:'found' as const},asbestos:{status:'none' as const,count:0,onParcel:false},forestStand:{status:'none' as const}};
+    solar:{kwhPerKwp:1,angle:1,azimuth:0,database:'',years:''},air:{station:'',distance:1,index:'',at:''},stats:{unit:'',population:[],dwellings:[],migration:[],buildMonths:[]},pog:{status:'none' as const,zones:[]},geology:{status:'found' as const},motion:{status:'found' as const},asbestos:{status:'none' as const,count:0,onParcel:false},forestStand:{status:'none' as const},homeListings:{houses:{status:'none' as const,count:0,items:[]},flats:{status:'none' as const,count:0,items:[]}}};
   assert.deepEqual(missingInsights(base),[]);
   const broken=missingInsights({...base,osm:{...base.osm,source:'tiles'},air:undefined,asbestos:{status:'error',count:0,onParcel:false}});
   assert.deepEqual(broken.map(x=>x[1]),['OpenStreetMap: szkoły, przedszkola, sklepy, drogi, linie energetyczne','jakość powietrza (GIOŚ)','baza azbestowa']);
@@ -78,6 +78,15 @@ test('RSPO: active kindergartens and primary schools, nearest first, measured to
   ],ring);
   assert.deepEqual(r.primary.map(x=>[x.name,Math.round(x.distance/10)*10,x.nonPublic]),[['Szkoła Podstawowa nr 1',160,true],['Szkoła Podstawowa nr 2',460,undefined]]);
   assert.deepEqual(r.kindergartens.map(x=>[x.name,Math.round(x.distance/10)*10,x.pupils,x.place]),[['Przedszkole Słoneczko',60,120,'Błonie Szkolna 1']]);
+});
+
+test('asking prices of houses and flats: medians over plausible ads',()=>{
+  const ad=(price:number|undefined,area?:number)=>({source:'Otodom' as const,title:'x',url:'https://www.otodom.pl/pl/oferta/'+price,price,area,perM2:price&&area?Math.round(price/area):undefined});
+  const flats=askingSummary([ad(600000,60),ad(800000,80),ad(700000,50),ad(90000,15)/*parking: 6000 ok*/,ad(50000,60)/*833 zł/m²: dropped*/,ad(undefined,70),ad(500000)/*no area*/],'flats');
+  assert.deepEqual([flats.status,flats.count,flats.medianPerM2,flats.medianPrice],['ok',4,10000,650000]);
+  const houses=askingSummary([ad(900000,150),ad(1100000),ad(30000,100)/*too cheap*/],'houses');
+  assert.deepEqual([houses.count,houses.medianPrice,houses.medianPerM2],[2,1000000,6000]);
+  assert.equal(askingSummary([],'houses').status,'none');
 });
 
 test('OpenStreetMap features are measured to the parcel and classified',()=>{
@@ -239,4 +248,10 @@ test('nearby features carry the compass direction from the parcel; the report sa
   assert.match(daily,/Szkoła podstawowa<\/td><td>SP 1 \(niepubliczna\), 420 m/);
   assert.match(daily,/Przedszkole<\/td><td>brak w rejestrze dla powiatu/);
   assert.match(daily,/Rejestr Szkół i Placówek Oświatowych RSPO/);
+  const withAds={...risky,site:{...(risky as {site:object}).site,insights:{...(risky as {site:{insights:object}}).site.insights,homes:{houses:{status:'ok' as const,count:5,median:800000,q1:700000,q3:900000,trend:[],sales:[]},flats:{status:'none' as const,count:0,trend:[],sales:[]}},
+    homeListings:{houses:{status:'ok' as const,count:2,medianPrice:1000000,medianPerM2:6000,items:[{source:'OLX' as const,title:'Dom 150 m²',url:'https://www.olx.pl/d/oferta/x.html',price:900000,area:150,perM2:6000,place:'Błonie',distance:1200}]},flats:{status:'error' as const,count:0,items:[]}}}}} as never;
+  const ads=insightSections(withAds,insightFacts(withAds));
+  assert.match(ads,/Ceny domów w okolicy[\s\S]*Ceny ofertowe teraz \(Otodom, OLX\)[\s\S]*Mediana ceny ofertowej<\/small><b>1\s000\s000 zł[\s\S]*Oferty a mediana z aktów<\/small><b>\+25%/);
+  assert.match(ads,/<a href="https:\/\/www\.olx\.pl\/d\/oferta\/x\.html">Dom 150 m²<\/a><br><small>OLX · Błonie · 1\s?200 m/);
+  assert.match(ads,/Ceny mieszkań w okolicy<\/h2><p>Brak transakcji mieszkaniami[\s\S]*Portale ogłoszeniowe nie odpowiedziały/);
 });

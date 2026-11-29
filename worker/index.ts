@@ -33,7 +33,8 @@ async function siteInsights(req: Request, env: Env): Promise<Response> {
     try { input = parseInsightsQuery(body); }
     catch { fail(400, 'Invalid parcel'); }
     const round = (p: number[]) => p.map(v => Math.round(v)).join(',');
-    const key = new Request('https://site.cache/insights/v8?k=' + await digest(round(input!.point) + '|' + Math.round(input!.area) + '|' + input!.ring.map(round).join(';')));
+    // Bump together with SITE_CACHE in public/app.js when the answer's shape changes.
+    const key = new Request('https://site.cache/insights/v9?k=' + await digest(round(input!.point) + '|' + Math.round(input!.area) + '|' + input!.ring.map(round).join(';')));
     const cache = (caches as unknown as { default: Cache }).default, hit = await cache.match(key);
     if (hit)
         return hit;
