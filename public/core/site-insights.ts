@@ -17,7 +17,7 @@ export interface SiteInsights {
   retrievedAt: string;
   admin?: { voivodeship: string; county: string; commune: string; region: string };
   /** source 'tiles': VersaTiles vector tiles only (no power lines, transit within ~2 km); 'overpass': full OpenStreetMap query. */
-  osm: { status: 'ok' | 'error'; source?: 'overpass' | 'tiles'; road?: Near; busStop?: Near; rail?: Near; forest?: Near; water?: Near; powerLines: Near[]; nuisance: Near[]; buildings200?: number; amenities?: Near[] };
+  osm: { status: 'ok' | 'error'; source?: 'overpass' | 'tiles'; road?: Near; busStop?: Near; rail?: Near; forest?: Near; water?: Near; powerLines: Near[]; nuisance: Near[]; buildings200?: number; amenities?: Near[]; zones?: Near[] };
   /** PVGIS (EU JRC): yearly yield of 1 kWp at the optimal fixed angle, from satellite radiation over `years`. */
   solar?: { kwhPerKwp: number; angle: number; azimuth: number; database: string; years: string };
   /** GIOŚ: the current air-quality index at the nearest state monitoring station. */
@@ -26,11 +26,22 @@ export interface SiteInsights {
   stats?: { unit: string; population: Stat[]; dwellings: Stat[]; migration: Stat[]; buildMonths: Stat[]; investment?: Stat[]; businesses?: Stat[]; newBusinesses?: Stat[]; closedBusinesses?: Stat[] };
   drives: (Near & { km: number; minutes: number })[];
   prices: { status: 'ok' | 'none' | 'error'; radius: number; count: number; median?: number; q1?: number; q3?: number; estimate?: number; buildingOnly?: boolean; sales: Sale[]; trend?: YearMedian[] };
+  /** General plan of the commune (POG): the zone at the parcel with its limits; adopted plans first, else the draft. */
+  pog?: { status: 'found' | 'none' | 'error'; adopted?: boolean; zones: PogZone[] };
+  /** PIG-PIB maps at the parcel: engineering-geology conditions (1:300 000), geological unit (1:50 000), main groundwater reservoir. */
+  geology?: { status: 'found' | 'none' | 'error'; conditions?: string; area?: string; mapYear?: string; unit?: string; genesis?: string; age?: string; reservoir?: string; reservoirDepth?: number };
+  /** EGMS (Copernicus) vertical ground motion 2016–2020 at the parcel, mm per year; negative means the ground sinks. */
+  motion?: { status: 'found' | 'none' | 'error'; mmPerYear?: number };
+  /** National asbestos database: buildings with asbestos products within 200 m. */
+  asbestos?: { status: 'found' | 'none' | 'error'; count: number; nearest?: number; onParcel: boolean };
+  /** State Forests database (BDL): nearest forest stand within 500 m. */
+  forestStand?: { status: 'found' | 'none' | 'error'; distance?: number; species?: string };
   /** Neighbourhood context from the same register: whole-house prices and flat prices per m². */
   homes?: { houses: HomeSummary; flats: HomeSummary };
   listings: { status: 'ok' | 'none' | 'error'; searched: string[]; items: Listing[]; match?: Listing };
 }
 
+export interface PogZone { layer: string; title: string; fields: Record<string, string> }
 export interface HomeSummary { status: 'ok' | 'none' | 'error'; count: number; median?: number; q1?: number; q3?: number; trend: YearMedian[]; sales: HomeSale[] }
 
 const segDist = (p: P, a: P, b: P) => { const dx = b[0] - a[0], dy = b[1] - a[1], t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy || 1))); return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy); };
@@ -89,6 +100,9 @@ export function readOsm(elements: OsmElement[], ring: P[]): SiteInsights['osm'] 
     nuisance: near(x => /^(industrial|landfill|quarry)$/.test(x.landuse ?? '') || x.man_made === 'wastewater_plant' || x.power === 'substation' || x.power === 'plant' || /^(motorway|trunk)$/.test(x.highway ?? '') || x.aeroway === 'aerodrome', x => ({ name: x.name, kind: x.landuse === 'industrial' ? 'teren przemysłowy' : x.landuse === 'landfill' ? 'składowisko odpadów' : x.landuse === 'quarry' ? 'kopalnia/żwirownia' : x.man_made === 'wastewater_plant' ? 'oczyszczalnia ścieków' : x.power === 'substation' ? 'stacja elektroenergetyczna' : x.power === 'plant' ? 'elektrownia' : x.aeroway ? 'lotnisko' : roadKinds[x.highway] }))
       .filter((n, i, all) => all.findIndex(m => m.kind === n.kind) === i).slice(0, 5),
     ...(count ? { buildings200: Number(count.ways ?? count.total ?? 0) } : {}),
+    // Protection zones the law ties to distance: cemeteries (houses 50–150 m away), wind turbines, military areas.
+    zones: near(x => x.landuse === 'cemetery' || x.amenity === 'grave_yard' || x['generator:source'] === 'wind' || x.landuse === 'military', x => ({ name: x.name, kind: x.landuse === 'military' ? 'teren wojskowy' : x['generator:source'] === 'wind' ? 'turbina wiatrowa' : 'cmentarz' }))
+      .filter((n, i, all) => all.findIndex(m => m.kind === n.kind) === i),
     amenities: amenityKinds.map(([kind, test]) => near(test, x => ({ name: x.name, kind }))[0]).filter((n): n is Near => !!n),
   };
 }
@@ -227,6 +241,24 @@ export function homeSummary(sales: HomeSale[], kind: 'houses' | 'flats'): HomeSu
   return { status: 'ok', count: vs.length, median: Math.round(median(vs)), q1: Math.round(quantile(vs, .25)), q3: Math.round(quantile(vs, .75)), trend: yearTrend(sales, value), sales: sales.slice(0, 8) };
 }
 
+/** General plan zones from the GUGiK POG feature-info HTML: one accordion per layer, label/value pairs in list items. */
+const pogSkip = /^(O usłudze|Przestrzeń nazw|Lokalny id|Wersja id|Początek wersji obiektu|Koniec wersji obiektu|Nazwa alternatywna)$/;
+export function readPog(html: string): PogZone[] {
+  const text = (h: string) => h.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+  return html.split('<div class="accordion">').slice(1).map(block => {
+    const head = [...block.matchAll(/<span[^>]*>([\s\S]*?)<\/span>/g)].map(m => text(m[1])).filter(Boolean);
+    const fields: Record<string, string> = {};
+    for (const m of block.matchAll(/<li>\s*<span class="list-item-value">([\s\S]*?)<\/span>([\s\S]*?)<\/li>/g)) { const k = text(m[1]), v = text(m[2]); if (v && v !== '-' && !pogSkip.test(k)) fields[k] = v.slice(0, 400); }
+    return { layer: (head[0] ?? '').replace(/^POG( projektowane)?\s*-\s*/, ''), title: head[1] ?? '', fields };
+  }).filter(z => z.layer && Object.keys(z.fields).length);
+}
+/** Attributes of an ArcGIS REST identify answer, per layer id. */
+export function readIdentify(json: string): Map<number, Record<string, string>[]> {
+  const out = new Map<number, Record<string, string>[]>();
+  for (const r of (JSON.parse(json) as { results?: { layerId: number; attributes: Record<string, string> }[] }).results ?? []) out.set(r.layerId, [...out.get(r.layerId) ?? [], r.attributes]);
+  return out;
+}
+
 /** Median price of comparable sales (housing land when at least three are known) and the parcel's value at that price. */
 export function priceSummary(sales: Sale[], area: number, radius: number): SiteInsights['prices'] {
   const building = sales.filter(s => /mieszkan|zabud/i.test(`${s.purpose} ${s.use}`)), use = building.length >= 3 ? building : sales;
@@ -264,7 +296,7 @@ export async function fetchSiteInsights(input: { point: P; ring: P[]; area: numb
   const get = async (url: string, init: RequestInit = {}, timeout = 20000) => { const r = await fetcher(url, { ...init, signal: AbortSignal.timeout(timeout) }); if (!r.ok) throw new Error('HTTP ' + r.status); const body = await r.text(); if (body.length > 8_000_000) throw new Error('Too large'); return body; };
   const around = (r: number) => `(around:${r},${lat.toFixed(6)},${lon.toFixed(6)})`;
   // Two queries in parallel: the nearby one is quick; the wide railway search is slow on a busy server.
-  const nearQuery = `[out:json][timeout:50];(way${around(250)}[highway];node${around(2500)}[highway=bus_stop];node${around(2500)}[public_transport=platform][bus=yes];way${around(1500)}[landuse=forest];way${around(1500)}[natural=wood];way${around(1500)}[waterway~"^(river|stream|canal)$"];way${around(1200)}[power~"^(line|minor_line)$"];nwr${around(3000)}[landuse~"^(industrial|landfill|quarry)$"];nwr${around(3000)}[man_made=wastewater_plant];nwr${around(1500)}[power~"^(substation|plant)$"];way${around(1500)}[highway~"^(motorway|trunk)$"];nwr${around(8000)}[aeroway=aerodrome];nwr${around(3000)}[amenity~"^(school|kindergarten|pharmacy|doctors|clinic)$"];nwr${around(3000)}[shop~"^(supermarket|convenience)$"];);out tags geom;way${around(200)}[building];out count;`;
+  const nearQuery = `[out:json][timeout:50];(way${around(250)}[highway];node${around(2500)}[highway=bus_stop];node${around(2500)}[public_transport=platform][bus=yes];way${around(1500)}[landuse=forest];way${around(1500)}[natural=wood];way${around(1500)}[waterway~"^(river|stream|canal)$"];way${around(1200)}[power~"^(line|minor_line)$"];nwr${around(3000)}[landuse~"^(industrial|landfill|quarry)$"];nwr${around(3000)}[man_made=wastewater_plant];nwr${around(1500)}[power~"^(substation|plant)$"];way${around(1500)}[highway~"^(motorway|trunk)$"];nwr${around(8000)}[aeroway=aerodrome];nwr${around(3000)}[amenity~"^(school|kindergarten|pharmacy|doctors|clinic)$"];nwr${around(3000)}[shop~"^(supermarket|convenience)$"];nwr${around(500)}[landuse=cemetery];nwr${around(500)}[amenity=grave_yard];nwr${around(2000)}["generator:source"=wind];nwr${around(2000)}[landuse=military];);out tags geom;way${around(200)}[building];out count;`;
   const wideQuery = `[out:json][timeout:50];node${around(15000)}[railway~"^(station|halt)$"];out;`;
   // ponytail: 45 s budget across the mirrors so a busy Overpass never holds back prices and listings
   const deadline = Date.now() + 45000;
@@ -297,6 +329,41 @@ export async function fetchSiteInsights(input: { point: P; ring: P[]; area: numb
   const rcn = (layer: string, ...equal: [string, string][]) => get(`https://mapy.geoportal.gov.pl/wss/service/rcn?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=ms:${layer}&COUNT=1000&FILTER=${encodeURIComponent(`<fes:Filter xmlns:fes="http://www.opengis.net/fes/2.0" xmlns:gml="http://www.opengis.net/gml/3.2"><fes:And><fes:BBOX><fes:ValueReference>msGeometry</fes:ValueReference><gml:Envelope srsName="urn:ogc:def:crs:EPSG::2180"><gml:lowerCorner>${n - radius} ${e - radius}</gml:lowerCorner><gml:upperCorner>${n + radius} ${e + radius}</gml:upperCorner></gml:Envelope></fes:BBOX>${equal.map(([k, v]) => `<fes:PropertyIsEqualTo><fes:ValueReference>${k}</fes:ValueReference><fes:Literal>${v}</fes:Literal></fes:PropertyIsEqualTo>`).join('')}<fes:PropertyIsGreaterThanOrEqualTo><fes:ValueReference>DOK_DATA</fes:ValueReference><fes:Literal>${since}</fes:Literal></fes:PropertyIsGreaterThanOrEqualTo></fes:And></fes:Filter>`)}`, {}, 30000);
   const pricesTask = rcn('dzialki', ['NIER_RODZAJ', 'nieruchomoscGruntowaNiezabudowana'])
     .then(xml => priceSummary(readRcn(xml), area, radius));
+  const pt = encodeURIComponent(JSON.stringify({ x: e, y: n, spatialReference: { wkid: 2180 } }));
+  const identify = (service: string, layers: string) => get(`https://cbdgmapa.pgi.gov.pl/arcgis/rest/services/${service}/MapServer/identify?geometry=${pt}&geometryType=esriGeometryPoint&sr=2180&layers=all:${layers}&tolerance=1&mapExtent=${e - 200},${n - 200},${e + 200},${n + 200}&imageDisplay=400,400,96&returnGeometry=false&f=json`).then(readIdentify);
+  const geologyTask = Promise.allSettled([identify('geoinz/pmgip300k', '4'), identify('kartografia/smgp50k', '5'), identify('hydrogeologia/gzwp', '0,1')]).then(([eng, geo, gzwp]) => {
+    if ([eng, geo, gzwp].every(r => r.status === 'rejected')) return { status: 'error' as const };
+    const a = eng.status === 'fulfilled' ? eng.value.get(4)?.[0] : undefined, g = geo.status === 'fulfilled' ? geo.value.get(5)?.[0] : undefined;
+    const w = gzwp.status === 'fulfilled' ? [...gzwp.value.get(0) ?? [], ...gzwp.value.get(1) ?? []].sort((x, y) => Number(x['Powierzchnia [km2]']) - Number(y['Powierzchnia [km2]']))[0] : undefined;
+    const t = (v?: string) => v?.trim() || undefined;
+    const out = { conditions: t(a?.['Warunki budowlane']), area: t(a?.Obszar), mapYear: t(a?.Rok), unit: t(g?.Wydzielenia), genesis: t(g?.Geneza), age: t(g?.Stratygrafia), reservoir: w ? `${t(w['Nazwa GZWP'])} (GZWP ${t(w['Nr GZWP'])})` : undefined, reservoirDepth: Number(w?.['Głębokość średnia [m]']) || undefined };
+    return { status: Object.values(out).some(v => v !== undefined) ? 'found' as const : 'none' as const, ...Object.fromEntries(Object.entries(out).filter(([, v]) => v !== undefined)) };
+  });
+  const motionTask = get(`https://cbdgmapa.pgi.gov.pl/arcgis/rest/services/geozagrozenia/egms_2016_2020_pion_interpol/ImageServer/identify?geometry=${pt}&geometryType=esriGeometryPoint&returnGeometry=false&returnCatalogItems=false&f=json`)
+    .then(body => { const v = Number((JSON.parse(body) as { value?: string }).value); return Number.isFinite(v) ? { status: 'found' as const, mmPerYear: v } : { status: 'none' as const }; });
+  // GUGiK's POG services: the adopted plan wins over a draft; each answers a text/html page per point.
+  const pogLayers = 'strefaPlanistyczna,obszarUzupelnieniaZabudowy,obszarZabSrodmiejskiej,obszarStandardowDostepnosciInfrastrukturySpolecznej';
+  const pogAt = (service: string, layers: string) => get(`https://mapy.geoportal.gov.pl/wss/ext/${service}?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetFeatureInfo&LAYERS=${layers}&QUERY_LAYERS=${layers}&STYLES=&SRS=EPSG:2180&BBOX=${e - 100},${n - 100},${e + 100},${n + 100}&WIDTH=101&HEIGHT=101&X=50&Y=50&INFO_FORMAT=text/html&FEATURE_COUNT=5`).then(readPog);
+  const pogTask = Promise.allSettled([pogAt('PlanyOgolneGmin', pogLayers.replace(',obszarStandardowDostepnosciInfrastrukturySpolecznej', '')), pogAt('ProjektowanePlanyOgolneGmin', pogLayers)]).then(([adopted, draft]) => {
+    if (adopted.status === 'fulfilled' && adopted.value.length) return { status: 'found' as const, adopted: true, zones: adopted.value };
+    if (draft.status === 'fulfilled' && draft.value.length) return { status: 'found' as const, adopted: false, zones: draft.value };
+    return { status: adopted.status === 'rejected' && draft.status === 'rejected' ? 'error' as const : 'none' as const, zones: [] };
+  });
+  // Asbestos: buildings around the query point, measured to the parcel and kept within 200 m. GeoServer caps the pixel
+  // search radius, so a coarse image (about 10 m per pixel) with a 25 px buffer reaches 250 m.
+  const asbestosTask = get(`https://esip.bazaazbestowa.gov.pl/geoserver/wms?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetFeatureInfo&LAYERS=krajowy:budynki_z_azbestem&QUERY_LAYERS=krajowy:budynki_z_azbestem&STYLES=&SRS=EPSG:2180&BBOX=${e - 250},${n - 250},${e + 250},${n + 250}&WIDTH=51&HEIGHT=51&X=25&Y=25&BUFFER=25&INFO_FORMAT=application/json&FEATURE_COUNT=200`).then(body => {
+    const ds = ((JSON.parse(body) as { features?: { geometry?: { type: string; coordinates: number[][][] | number[][][][] } }[] }).features ?? [])
+      .map(f => { const g = f.geometry; const rings = g?.type === 'MultiPolygon' ? (g.coordinates as number[][][][]).flat() : (g?.coordinates as number[][][] | undefined) ?? []; return rings.length ? distanceToParcel(ring, rings.flat() as P[]) : undefined; })
+      .filter((d): d is number => d !== undefined && d <= 200).sort((a, b) => a - b);
+    return { status: ds.length ? 'found' as const : 'none' as const, count: ds.length, ...(ds.length ? { nearest: ds[0] } : {}), onParcel: ds[0] === 0 };
+  });
+  // State Forests stands (state-owned and private forests under a management plan) within 500 m.
+  const forestTask = Promise.all([5, 6].map(layer => get(`https://mapserver.bdl.lasy.gov.pl/ArcGIS/rest/services/WMS_BDL/MapServer/${layer}/query?geometry=${e - 500},${n - 500},${e + 500},${n + 500}&geometryType=esriGeometryEnvelope&inSR=2180&outSR=2180&spatialRel=esriSpatialRelIntersects&outFields=species_cd_d&returnGeometry=true&resultRecordCount=200&f=json`)))
+    .then(bodies => {
+      const stands = bodies.flatMap(b => (JSON.parse(b) as { features?: { attributes: { species_cd_d?: string }; geometry?: { rings?: number[][][] } }[] }).features ?? [])
+        .map(f => ({ d: f.geometry?.rings ? distanceToParcel(ring, f.geometry.rings.flat() as P[]) : Infinity, species: f.attributes.species_cd_d?.trim() || undefined })).sort((a, b) => a.d - b.d);
+      return stands.length && Number.isFinite(stands[0].d) ? { status: 'found' as const, distance: Math.round(stands[0].d), ...(stands[0].species ? { species: stands[0].species } : {}) } : { status: 'none' as const };
+    });
   const homesTask = Promise.allSettled([rcn('budynki', ['BUD_RODZAJ', 'mieszkalny'], ['NIER_RODZAJ', 'nieruchomoscGruntowaZabudowana']), rcn('lokale', ['LOK_FUNKCJA', 'mieszkalna'])])
     .then(([houses, flats]) => ({ houses: houses.status === 'fulfilled' ? homeSummary(readRcnHomes(houses.value, 'houses'), 'houses') : { status: 'error' as const, count: 0, trend: [], sales: [] }, flats: flats.status === 'fulfilled' ? homeSummary(readRcnHomes(flats.value, 'flats'), 'flats') : { status: 'error' as const, count: 0, trend: [], sales: [] } }));
   const listingsTask = adminTask.then(async admin => {
@@ -340,7 +407,7 @@ export async function fetchSiteInsights(input: { point: P; ring: P[]; area: numb
     if (!unit) throw new Error('Commune not found in GUS');
     return readBdl(await json(`${base}/data/by-unit/${unit.id}?${Object.values(bdlVariables).map(v => 'var-id=' + v).join('&')}&format=json`), unit.name);
   });
-  const [overpassResult, tileResult, admin, prices, listings, solar, air, stats, homes] = await Promise.allSettled([osmTask, tilesTask, adminTask, pricesTask, listingsTask, solarTask, airTask, statsTask, homesTask]);
+  const [overpassResult, tileResult, admin, prices, listings, solar, air, stats, homes, pog, geology, motion, asbestos, forestStand] = await Promise.allSettled([osmTask, tilesTask, adminTask, pricesTask, listingsTask, solarTask, airTask, statsTask, homesTask, pogTask, geologyTask, motionTask, asbestosTask, forestTask]);
   const osm = overpassResult.status === 'fulfilled' ? overpassResult : tileResult.status === 'fulfilled' ? { status: 'fulfilled' as const, value: { elements: tileResult.value, source: 'tiles' as const } } : overpassResult;
   const elements = osm.status === 'fulfilled' ? osm.value.elements : [];
   // Drive times to the commune seat and the voivodeship capital, located with the GUGiK geocoder (stable, unlike Overpass).
@@ -371,6 +438,11 @@ export async function fetchSiteInsights(input: { point: P; ring: P[]; area: numb
     prices: prices.status === 'fulfilled' ? prices.value : { status: 'error', radius, count: 0, sales: [] },
     listings: listings.status === 'fulfilled' ? listings.value : { status: 'error', searched: [], items: [] },
     ...(homes.status === 'fulfilled' ? { homes: homes.value } : {}),
+    pog: pog.status === 'fulfilled' ? pog.value : { status: 'error', zones: [] },
+    geology: geology.status === 'fulfilled' ? geology.value : { status: 'error' },
+    motion: motion.status === 'fulfilled' ? motion.value : { status: 'error' },
+    asbestos: asbestos.status === 'fulfilled' ? asbestos.value : { status: 'error', count: 0, onParcel: false },
+    forestStand: forestStand.status === 'fulfilled' ? forestStand.value : { status: 'error' },
     ...(solar.status === 'fulfilled' ? { solar: solar.value } : {}),
     ...(air.status === 'fulfilled' ? { air: air.value } : {}),
     ...(stats.status === 'fulfilled' ? { stats: stats.value } : {}),

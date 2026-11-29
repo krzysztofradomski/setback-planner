@@ -1,5 +1,5 @@
 import{test}from'node:test';import assert from'node:assert/strict';
-import{tileElements,readRcn,priceSummary,readRcnHomes,homeSummary,yearTrend,readOsm,readOtodom,readOlx,distanceToParcel,pointsToParcel,parseInsightsQuery,slug}from'../public/core/site-insights.ts';
+import{tileElements,readRcn,priceSummary,readRcnHomes,homeSummary,yearTrend,readPog,readIdentify,readOsm,readOtodom,readOlx,distanceToParcel,pointsToParcel,parseInsightsQuery,slug}from'../public/core/site-insights.ts';
 import{soilClasses}from'../public/core/report-insights.ts';
 import{geographicPoint as geo}from'../public/core/geospatial.ts';
 import{projectReport}from'../public/core/reports.ts';
@@ -31,6 +31,20 @@ test('RCN house and flat sales: one per free-market transaction, flats per m² o
   const houses=homeSummary(readRcnHomes(house('h1',700000,'2024-02-01')+house('h2',900000,'2025-02-01')+house('barn',90000,'2025-02-01','gospodarczy'),'houses',now),'houses');
   assert.equal(houses.count,2);assert.equal(houses.median,800000);assert.equal(houses.sales[0].perM2,undefined);
   assert.deepEqual(yearTrend([{date:'2025-01-01',v:3},{date:'2024-01-01',v:1},{date:'2025-06-01',v:5}],x=>x.v),[{year:2024,count:1,median:1},{year:2025,count:2,median:4}]);
+});
+
+test('general plan zones, PIG identify answers and protection zones are read',()=>{
+  // Shape of the GUGiK ProjektowanePlanyOgolneGmin text/html answer of 2026-11-29 (trimmed).
+  const li=(k:string,v:string)=>`<li>\n <span class="list-item-value">${k}</span>\n ${v}\n</li>`;
+  const html=`<body><h1>Dane o projektowanych planach ogólnych dla gmin</h1><div class="accordion"><button class="accordion-header"><p><span style="font-weight: bold;">\n POG projektowane - Strefa Planistyczna\n</span><br><span>\n SJ - strefa wielofunkcyjna z zabudową mieszkaniową jednorodzinną\n</span></p><span class="arrow-unicode">▼</span></button><div class="accordion-content"><ul>${li('Symbol','SJ')}${li('Maksymalna wysokość zabudowy','12.0')}${li('Minimalny udział powierzchni biologicznie czynnej','40.0')}${li('Obowiązuje do','-')}${li('Lokalny id','1POG-326SJ')}</ul></div></div><div class="accordion"><button><p><span>Pozostałe informacje</span></p></button><ul>${li('O usłudze','Usługa WMS')}</ul></div></body>`;
+  assert.deepEqual(readPog(html),[{layer:'Strefa Planistyczna',title:'SJ - strefa wielofunkcyjna z zabudową mieszkaniową jednorodzinną',fields:{Symbol:'SJ','Maksymalna wysokość zabudowy':'12.0','Minimalny udział powierzchni biologicznie czynnej':'40.0'}}]);
+  assert.deepEqual(readPog('<body>brak</body>'),[]);
+  const id=readIdentify(JSON.stringify({results:[{layerId:4,attributes:{'Warunki budowlane':'Warunki budowlane dobre'}},{layerId:1,attributes:{'Nazwa GZWP':'A'}},{layerId:1,attributes:{'Nazwa GZWP':'B'}}]}));
+  assert.equal(id.get(4)![0]['Warunki budowlane'],'Warunki budowlane dobre');assert.equal(id.get(1)!.length,2);
+  const ring:[number,number][]=[[608400,466900],[608440,466900],[608440,466940],[608400,466940]];
+  const at=(e:number,n:number)=>{const[lon,lat]=geographicPoint([e,n]);return{lat,lon};};
+  const osm=readOsm([{type:'way',tags:{landuse:'cemetery',name:'Parafialny'},geometry:[at(608400,467000),at(608440,467000),at(608440,467040)]},{type:'node',tags:{power:'generator','generator:source':'wind'},...at(609000,466920)},{type:'way',tags:{landuse:'cemetery'},geometry:[at(608400,467300),at(608440,467300)]}],ring);
+  assert.deepEqual(osm.zones!.map(z=>[z.kind,z.name,Math.round(z.distance/10)*10]),[['cmentarz','Parafialny',60],['turbina wiatrowa',undefined,560]]);
 });
 
 test('OpenStreetMap features are measured to the parcel and classified',()=>{
@@ -178,4 +192,13 @@ test('nearby features carry the compass direction from the parcel; the report sa
   assert.match(glance,/Mieszkańcy<\/small><b>22\s680<\/b><em>↑ \+2,6% · 2020–2025/);
   assert.match(glance,/<b>500 zł<\/b><em>↑ \+150% · 2015–2017 → 2018–2020/,'investment compares 3-year averages');
   assert.doesNotMatch(glance,/Cena domu/);
+  const risky={...c,site:{layers,networkDistances:{},ortho:{captures:[]},insights:{...insights,osm:{...insights.osm,zones:[{kind:'cmentarz',name:'Parafialny',distance:60}]},motion:{status:'found' as const,mmPerYear:-7},asbestos:{status:'found' as const,count:2,nearest:0,onParcel:true},forestStand:{status:'found' as const,distance:5,species:'SO'},geology:{status:'found' as const,conditions:'Warunki budowlane dobre',unit:'Piaski'},
+    pog:{status:'found' as const,adopted:false,zones:[{layer:'Strefa Planistyczna',title:'SJ - strefa wielofunkcyjna',fields:{'Maksymalna wysokość zabudowy':'12.0','Maksymalny udział powierzchni zabudowy':'30.0'}}]}}} as never};
+  const rf=insightFacts(risky),titles=rf.risks.map(r=>r.title).join(' | ');
+  assert.match(titles,/Cmentarz 60 m od działki/);assert.match(titles,/Teren osiada 7 mm\/rok/);assert.match(titles,/Azbest na działce/);
+  assert.ok(rf.checks.some(x=>/Plan ogólny gminy \(projekt\): SJ/.test(x)));
+  const all=insightSections(risky,rf);
+  assert.match(all,/Plan ogólny gminy \(POG\)[\s\S]*Maks\. wysokość zabudowy<\/td><td>12 m/);
+  assert.match(all,/Las \(Bank Danych o Lasach\)<\/td><td>5 m · sosna/);
+  assert.match(all,/Ruch terenu 2016–2020<\/td><td>-7 mm\/rok/);
 });
