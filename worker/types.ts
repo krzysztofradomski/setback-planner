@@ -27,6 +27,9 @@ export interface Env {
     BOOTSTRAP_SECRET?: string;
     AI_ENABLED?: string;
     AI_DAILY_LIMIT?: string;
+    /** RSPO API credentials (HTTP Basic), granted on request by CIE; set with `wrangler secret put`. */
+    RSPO_USER?: string;
+    RSPO_PASSWORD?: string;
 }
 export interface User {
     id: string;

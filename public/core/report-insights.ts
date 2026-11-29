@@ -2,7 +2,7 @@
 // table per topic, land history, prices, listings and a checklist tailored to this parcel. Rule-based on the site data:
 // every figure comes from a named source (registers, OpenStreetMap, PVGIS, GIOŚ, GUS, the law); nothing is estimated without one.
 import type { Scene } from './scene.ts';
-import { roadCategory, roadSetback, type Stat } from './site-insights.ts';
+import { roadCategory, roadSetback, type School, type Stat } from './site-insights.ts';
 import { kwNumber, readRegister, registerSummary } from './land-register.ts';
 import type { SiteData, NetworkId } from './site-data.ts';
 import { siteSummary } from './site-data.ts';
@@ -241,10 +241,21 @@ export function insightSections(c: InsightContext, f: InsightFacts) {
     [T('Heritage register', 'Rejestr zabytków'), heritage === 'found' ? T('monument at the parcel', 'zabytek w punkcie działki') : heritage === 'none' ? T('none', 'brak') : heritage ? T('no answer', 'brak odpowiedzi') : undefined],
   ]));
   const amen = osm?.amenities;
-  const daily = card(T('Everyday places', 'Na co dzień'), T('OpenStreetMap, straight-line distance to the parcel', 'OpenStreetMap, odległość w linii prostej od działki'), osm?.status !== 'ok' ? '' : !amen ? `<p><small>${T('No data this time – generate the report again.', 'Brak danych tym razem – wygeneruj raport ponownie.')}</small></p>` : rows(['szkoła', 'przedszkole', 'sklep spożywczy', 'apteka', 'przychodnia'].map(kind => { const a = amen.find(x => x.kind === kind);
+  // Schools and kindergartens come from the RSPO register when it answered; OpenStreetMap covers the rest and stands in for RSPO.
+  const sch = ins?.schools, rspo = sch?.status === 'found' || sch?.status === 'none', osmOk = osm?.status === 'ok' && !!amen;
+  const fromRspo = (list: School[]) => list.length ? list.slice(0, 2).map(x => `${x.name}${x.nonPublic ? T(' (non-public)', ' (niepubliczna)') : ''}, ${where(x)}`).join('; ') : T('none in the county register', 'brak w rejestrze dla powiatu');
+  const dailyRows = ['szkoła', 'przedszkole', 'sklep spożywczy', 'apteka', 'przychodnia'].map(kind => {
+    const label = kind.charAt(0).toUpperCase() + kind.slice(1);
+    if (rspo && kind === 'szkoła') return [T('Primary school', 'Szkoła podstawowa'), fromRspo(sch!.primary)] as [string, string];
+    if (rspo && kind === 'przedszkole') return [label, fromRspo(sch!.kindergartens)] as [string, string];
+    if (!osmOk) return [label, undefined] as [string, string | undefined];
+    const a = amen!.find(x => x.kind === kind);
     // The backup map tiles carry schools, shops, pharmacies and doctors, but not kindergartens: never report those as absent.
-    const missing = osm.source !== 'tiles' ? T('none within 3 km', 'brak w promieniu 3 km') : kind === 'przedszkole' ? T('no data this time – generate the report again', 'brak danych tym razem – wygeneruj raport ponownie') : T('none within ~2 km', 'brak w promieniu ok. 2 km');
-    return [kind.charAt(0).toUpperCase() + kind.slice(1), a ? `${a.name ? a.name + ', ' : ''}${where(a)}` : missing] as [string, string]; })));
+    const missing = osm!.source !== 'tiles' ? T('none within 3 km', 'brak w promieniu 3 km') : kind === 'przedszkole' ? T('no data this time – generate the report again', 'brak danych tym razem – wygeneruj raport ponownie') : T('none within ~2 km', 'brak w promieniu ok. 2 km');
+    return [label, a ? `${a.name ? a.name + ', ' : ''}${where(a)}` : missing] as [string, string];
+  });
+  const daily = card(T('Everyday places', 'Na co dzień'), `${rspo ? T('RSPO register of schools (schools, kindergartens), ', 'Rejestr Szkół i Placówek Oświatowych RSPO (szkoły, przedszkola), ') : ''}${T('OpenStreetMap, straight-line distance to the parcel', 'OpenStreetMap, odległość w linii prostej od działki')}`,
+    !rspo && !osmOk ? (osm?.status !== 'ok' ? '' : `<p><small>${T('No data this time – generate the report again.', 'Brak danych tym razem – wygeneruj raport ponownie.')}</small></p>`) : rows(dailyRows));
   const sol = ins?.solar, air = ins?.air, st = ins?.stats;
   const solar = card(T('Solar energy', 'Energia słoneczna'), `PVGIS 5.3 (JRC, ${T('European Commission', 'Komisja Europejska')})${sol ? `, ${sol.database} ${sol.years}` : ''}`, sol ? rows([
     [T('Yearly yield of 1 kWp', 'Roczna produkcja z 1 kWp'), `${n0(sol.kwhPerKwp)} kWh`],

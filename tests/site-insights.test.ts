@@ -1,5 +1,5 @@
 import{test}from'node:test';import assert from'node:assert/strict';
-import{tileElements,readRcn,priceSummary,readRcnHomes,homeSummary,yearTrend,readPog,readIdentify,missingInsights,readOsm,readOtodom,readOlx,distanceToParcel,pointsToParcel,parseInsightsQuery,slug}from'../public/core/site-insights.ts';
+import{tileElements,readRcn,priceSummary,readRcnHomes,homeSummary,yearTrend,readPog,readIdentify,missingInsights,readRspo,readOsm,readOtodom,readOlx,distanceToParcel,pointsToParcel,parseInsightsQuery,slug}from'../public/core/site-insights.ts';
 import{soilClasses}from'../public/core/report-insights.ts';
 import{geographicPoint as geo}from'../public/core/geospatial.ts';
 import{projectReport}from'../public/core/reports.ts';
@@ -60,6 +60,24 @@ test('failed sources are listed for the retry button and keep the answer out of 
   assert.deepEqual(missingInsights(base),[]);
   const broken=missingInsights({...base,osm:{...base.osm,source:'tiles'},air:undefined,asbestos:{status:'error',count:0,onParcel:false}});
   assert.deepEqual(broken.map(x=>x[1]),['OpenStreetMap: szkoły, przedszkola, sklepy, drogi, linie energetyczne','jakość powietrza (GIOŚ)','baza azbestowa']);
+});
+
+test('RSPO: active kindergartens and primary schools, nearest first, measured to the parcel',()=>{
+  const ring:[number,number][]=[[608400,466900],[608440,466900],[608440,466940],[608400,466940]];
+  const at=(e:number,n:number)=>{const[lon,lat]=geographicPoint([e,n]);return{latitude:String(lat),longitude:String(lon)};};
+  // PlacowkaDTO fields as described by api.rspo.gov.pl/v3/api-docs (version 1.2.0).
+  const item=(nazwa:string,typ:string,[e,n]:[number,number],extra:Record<string,unknown>={})=>({numerRspo:1,nazwa,typ:{id:1,nazwa:typ},geolokalizacja:[at(e,n)],miejscowosc:'Błonie',ulica:'Szkolna',numerBudynku:'1',statusPublicznoPrawny:{nazwa:'publiczna'},...extra});
+  const r=readRspo([
+    item('Szkoła Podstawowa nr 2','Szkoła podstawowa',[608420,467400]),
+    item('Szkoła Podstawowa nr 1','Szkoła podstawowa',[608420,467100],{statusPublicznoPrawny:{nazwa:'niepubliczna szkoła'}}),
+    item('Przedszkole Słoneczko','Przedszkole',[608500,466920],{liczbaUczniow:120}),
+    item('Oddział przedszkolny w SP 1','Oddział przedszkolny w szkole podstawowej',[608420,466920]),
+    item('Dawne przedszkole','Przedszkole',[608420,466950],{dataLikwidacji:'2020-08-31'}),
+    item('Liceum','Liceum ogólnokształcące',[608420,466920]),
+    {nazwa:'Bez lokalizacji',typ:{nazwa:'Przedszkole'},geolokalizacja:[]},
+  ],ring);
+  assert.deepEqual(r.primary.map(x=>[x.name,Math.round(x.distance/10)*10,x.nonPublic]),[['Szkoła Podstawowa nr 1',160,true],['Szkoła Podstawowa nr 2',460,undefined]]);
+  assert.deepEqual(r.kindergartens.map(x=>[x.name,Math.round(x.distance/10)*10,x.pupils,x.place]),[['Przedszkole Słoneczko',60,120,'Błonie Szkolna 1']]);
 });
 
 test('OpenStreetMap features are measured to the parcel and classified',()=>{
@@ -216,4 +234,9 @@ test('nearby features carry the compass direction from the parcel; the report sa
   assert.match(all,/Plan ogólny gminy \(POG\)[\s\S]*Maks\. wysokość zabudowy<\/td><td>12 m/);
   assert.match(all,/Las \(Bank Danych o Lasach\)<\/td><td>5 m · sosna/);
   assert.match(all,/Ruch terenu 2016–2020<\/td><td>-7 mm\/rok/);
+  const withSchools={...risky,site:{...(risky as {site:object}).site,insights:{...(risky as {site:{insights:object}}).site.insights,schools:{status:'found' as const,primary:[{name:'SP 1',kind:'Szkoła podstawowa',distance:420,nonPublic:true}],kindergartens:[]}}}} as never;
+  const daily=insightSections(withSchools,insightFacts(withSchools));
+  assert.match(daily,/Szkoła podstawowa<\/td><td>SP 1 \(niepubliczna\), 420 m/);
+  assert.match(daily,/Przedszkole<\/td><td>brak w rejestrze dla powiatu/);
+  assert.match(daily,/Rejestr Szkół i Placówek Oświatowych RSPO/);
 });

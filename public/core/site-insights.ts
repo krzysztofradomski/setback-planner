@@ -15,7 +15,7 @@ export interface YearMedian { year: number; count: number; median: number }
 export interface Listing { source: 'Otodom' | 'OLX'; title: string; url: string; price?: number; area?: number; perM2?: number; distance?: number; place?: string }
 export interface SiteInsights {
   retrievedAt: string;
-  admin?: { voivodeship: string; county: string; commune: string; region: string };
+  admin?: { voivodeship: string; county: string; commune: string; region: string; teryt?: string };
   /** source 'tiles': VersaTiles vector tiles only (no power lines, transit within ~2 km); 'overpass': full OpenStreetMap query. */
   osm: { status: 'ok' | 'error'; source?: 'overpass' | 'tiles'; road?: Near; busStop?: Near; rail?: Near; forest?: Near; water?: Near; powerLines: Near[]; nuisance: Near[]; buildings200?: number; amenities?: Near[]; zones?: Near[] };
   /** PVGIS (EU JRC): yearly yield of 1 kWp at the optimal fixed angle, from satellite radiation over `years`. */
@@ -26,6 +26,8 @@ export interface SiteInsights {
   stats?: { unit: string; population: Stat[]; dwellings: Stat[]; migration: Stat[]; buildMonths: Stat[]; investment?: Stat[]; businesses?: Stat[]; newBusinesses?: Stat[]; closedBusinesses?: Stat[] };
   drives: (Near & { km: number; minutes: number })[];
   prices: { status: 'ok' | 'none' | 'error'; radius: number; count: number; median?: number; q1?: number; q3?: number; estimate?: number; buildingOnly?: boolean; sales: Sale[]; trend?: YearMedian[]; basis?: 'year' | 'recent' };
+  /** RSPO (register of schools): nearest kindergartens and primary schools in the parcel's county. 'off' without API credentials. */
+  schools?: { status: 'found' | 'none' | 'error' | 'off'; kindergartens: School[]; primary: School[] };
   /** General plan of the commune (POG): the zone at the parcel with its limits; adopted plans first, else the draft. */
   pog?: { status: 'found' | 'none' | 'error'; adopted?: boolean; zones: PogZone[] };
   /** PIG-PIB maps at the parcel: engineering-geology conditions (1:300 000), geological unit (1:50 000), main groundwater reservoir. */
@@ -41,6 +43,8 @@ export interface SiteInsights {
   listings: { status: 'ok' | 'none' | 'error'; searched: string[]; items: Listing[]; match?: Listing };
 }
 
+/** One institution from RSPO, measured to the parcel. */
+export interface School { name: string; kind: string; distance: number; place?: string; pupils?: number; nonPublic?: boolean; rspo?: number }
 export interface PogZone { layer: string; title: string; fields: Record<string, string> }
 export interface HomeSummary { status: 'ok' | 'none' | 'error'; count: number; median?: number; q1?: number; q3?: number; trend: YearMedian[]; sales: HomeSale[] }
 
@@ -242,6 +246,23 @@ export function homeSummary(sales: HomeSale[], kind: 'houses' | 'flats'): HomeSu
 }
 
 /** General plan zones from the GUGiK POG feature-info HTML: one accordion per layer, label/value pairs in list items. */
+/** Active kindergartens and primary schools from an RSPO /api/placowki/ page, nearest first (5 of each). Kindergartens
+ *  include pre-school points and units; a primary school's own pre-school class does not count as a kindergarten. */
+export function readRspo(items: unknown[], ring: P[]): { kindergartens: School[]; primary: School[] } {
+  type Item = { numerRspo?: number; nazwa?: string; typ?: { nazwa?: string }; dataLikwidacji?: string | null; geolokalizacja?: { latitude?: string; longitude?: string }[] | { latitude?: string; longitude?: string }; miejscowosc?: string; ulica?: string; numerBudynku?: string; liczbaUczniow?: number; statusPublicznoPrawny?: { nazwa?: string } };
+  const kindergartens: School[] = [], primary: School[] = [];
+  for (const raw of items as Item[]) {
+    const type = raw.typ?.nazwa ?? '', geo = Array.isArray(raw.geolokalizacja) ? raw.geolokalizacja[0] : raw.geolokalizacja;
+    const lat = Number(geo?.latitude), lon = Number(geo?.longitude);
+    if (raw.dataLikwidacji || !raw.nazwa || !Number.isFinite(lat) || !Number.isFinite(lon) || !lat || !lon) continue;
+    const list = /^szkoła podstawowa/i.test(type) ? primary : /przedszkol/i.test(type) && !/oddział przedszkolny/i.test(type) ? kindergartens : null;
+    if (!list) continue;
+    list.push({ name: raw.nazwa.trim().slice(0, 160), kind: type, distance: distanceToParcel(ring, [projectPoint([lon, lat])]), ...(raw.miejscowosc ? { place: [raw.miejscowosc, raw.ulica, raw.numerBudynku].filter(Boolean).join(' ') } : {}),
+      ...(raw.liczbaUczniow ? { pupils: raw.liczbaUczniow } : {}), ...(/niepubliczn/i.test(raw.statusPublicznoPrawny?.nazwa ?? '') ? { nonPublic: true } : {}), ...(raw.numerRspo ? { rspo: raw.numerRspo } : {}) });
+  }
+  const top = (xs: School[]) => xs.sort((a, b) => a.distance - b.distance).slice(0, 5);
+  return { kindergartens: top(kindergartens), primary: top(primary) };
+}
 const pogSkip = /^(O usłudze|Przestrzeń nazw|Lokalny id|Wersja id|Początek wersji obiektu|Koniec wersji obiektu|Nazwa alternatywna)$/;
 export function readPog(html: string): PogZone[] {
   const text = (h: string) => h.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
@@ -274,6 +295,7 @@ export function missingInsights(i: SiteInsights): [string, string][] {
   if (i.geology?.status === 'error' || i.motion?.status === 'error') out.push(['geology and ground motion (PIG-PIB, EGMS)', 'geologia i ruch terenu (PIG-PIB, EGMS)']);
   if (i.asbestos?.status === 'error') out.push(['asbestos database', 'baza azbestowa']);
   if (i.forestStand?.status === 'error') out.push(['State Forests database', 'Bank Danych o Lasach']);
+  if (i.schools?.status === 'error') out.push(['schools and kindergartens (RSPO)', 'szkoły i przedszkola (RSPO)']);
   return out;
 }
 
@@ -312,7 +334,7 @@ const overpass = ['https://overpass-api.de/api/interpreter', 'https://overpass.p
 const capitals: Record<string, string> = { dolnośląskie: 'Wrocław', 'kujawsko-pomorskie': 'Bydgoszcz', lubelskie: 'Lublin', lubuskie: 'Zielona Góra', łódzkie: 'Łódź', małopolskie: 'Kraków', mazowieckie: 'Warszawa', opolskie: 'Opole', podkarpackie: 'Rzeszów', podlaskie: 'Białystok', pomorskie: 'Gdańsk', śląskie: 'Katowice', świętokrzyskie: 'Kielce', 'warmińsko-mazurskie': 'Olsztyn', wielkopolskie: 'Poznań', zachodniopomorskie: 'Szczecin' };
 const browserHeaders = { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36', 'Accept-Language': 'pl-PL,pl;q=0.9' };
 
-export async function fetchSiteInsights(input: { point: P; ring: P[]; area: number }, fetcher: typeof fetch = fetch): Promise<SiteInsights> {
+export async function fetchSiteInsights(input: { point: P; ring: P[]; area: number }, fetcher: typeof fetch = fetch, options: { rspo?: string } = {}): Promise<SiteInsights> {
   const { point, ring, area } = input, [lon, lat] = geographicPoint(point), [e, n] = point;
   const get = async (url: string, init: RequestInit = {}, timeout = 20000) => { const r = await fetcher(url, { ...init, signal: AbortSignal.timeout(timeout) }); if (!r.ok) throw new Error('HTTP ' + r.status); const body = await r.text(); if (body.length > 8_000_000) throw new Error('Too large'); return body; };
   const around = (r: number) => `(around:${r},${lat.toFixed(6)},${lon.toFixed(6)})`;
@@ -338,9 +360,9 @@ export async function fetchSiteInsights(input: { point: P; ring: P[]; area: numb
     const r = await fetcher(`https://tiles.versatiles.org/tiles/osm/${TILE_ZOOM}/${tx + dx}/${ty + dy}`, { signal: AbortSignal.timeout(15000) });
     return { buffer: new Uint8Array(r.ok ? await r.arrayBuffer() : new ArrayBuffer(0)), x: tx + dx, y: ty + dy };
   }))).then(tiles => tileElements(tiles, point));
-  const adminTask = get(`https://uldk.gugik.gov.pl/?request=GetParcelByXY&xy=${e.toFixed(2)},${n.toFixed(2)}&result=voivodeship,county,commune,region`).then(body => {
-    const [voivodeship, county, commune, region] = (body.split('\n')[1] ?? '').trim().split('|');
-    return region ? { voivodeship, county, commune, region } : undefined;
+  const adminTask = get(`https://uldk.gugik.gov.pl/?request=GetParcelByXY&xy=${e.toFixed(2)},${n.toFixed(2)}&result=voivodeship,county,commune,region,teryt`).then(body => {
+    const [voivodeship, county, commune, region, teryt] = (body.split('\n')[1] ?? '').trim().split('|');
+    return region ? { voivodeship, county, commune, region, ...(teryt ? { teryt } : {}) } : undefined;
   });
   // RCN WFS takes the EPSG:2180 box in northing,easting order.
   const radius = 1500;
@@ -385,6 +407,20 @@ export async function fetchSiteInsights(input: { point: P; ring: P[]; area: numb
         .map(f => ({ d: f.geometry?.rings ? distanceToParcel(ring, f.geometry.rings.flat() as P[]) : Infinity, species: f.attributes.species_cd_d?.trim() || undefined })).sort((a, b) => a.d - b.d);
       return stands.length && Number.isFinite(stands[0].d) ? { status: 'found' as const, distance: Math.round(stands[0].d), ...(stands[0].species ? { species: stands[0].species } : {}) } : { status: 'none' as const };
     });
+  // RSPO needs API credentials (user:password, HTTP Basic); without them OpenStreetMap stays the only school source.
+  const schoolsTask = !options.rspo ? Promise.resolve({ status: 'off' as const, kindergartens: [], primary: [] }) : adminTask.then(async admin => {
+    const county = admin?.teryt?.slice(0, 4);
+    if (!county || !/^\d{4}$/.test(county)) throw new Error('No county code');
+    const items: unknown[] = [];
+    for (let page = 1; page <= 8; page++) {
+      const body = JSON.parse(await get(`https://api.rspo.gov.pl/api/placowki/?powiat_kod_teryt=${county}&zlikwidowana=false&pageSize=500&page=${page}`, { headers: { Accept: 'application/json', Authorization: 'Basic ' + btoa(options.rspo!) } }, 15000)) as unknown;
+      const batch = Array.isArray(body) ? body : ((body as Record<string, unknown>)['hydra:member'] as unknown[] | undefined) ?? [];
+      items.push(...batch);
+      if (batch.length < 500) break;
+    }
+    const found = readRspo(items, ring);
+    return { status: found.kindergartens.length || found.primary.length ? 'found' as const : 'none' as const, ...found };
+  });
   const homesTask = Promise.allSettled([rcn('budynki', ['BUD_RODZAJ', 'mieszkalny'], ['NIER_RODZAJ', 'nieruchomoscGruntowaZabudowana']), rcn('lokale', ['LOK_FUNKCJA', 'mieszkalna'])])
     .then(([houses, flats]) => ({ houses: houses.status === 'fulfilled' ? homeSummary(readRcnHomes(houses.value, 'houses'), 'houses') : { status: 'error' as const, count: 0, trend: [], sales: [] }, flats: flats.status === 'fulfilled' ? homeSummary(readRcnHomes(flats.value, 'flats'), 'flats') : { status: 'error' as const, count: 0, trend: [], sales: [] } }));
   const listingsTask = adminTask.then(async admin => {
@@ -428,7 +464,7 @@ export async function fetchSiteInsights(input: { point: P; ring: P[]; area: numb
     if (!unit) throw new Error('Commune not found in GUS');
     return readBdl(await json(`${base}/data/by-unit/${unit.id}?${Object.values(bdlVariables).map(v => 'var-id=' + v).join('&')}&format=json`), unit.name);
   });
-  const [overpassResult, tileResult, admin, prices, listings, solar, air, stats, homes, pog, geology, motion, asbestos, forestStand] = await Promise.allSettled([osmTask, tilesTask, adminTask, pricesTask, listingsTask, solarTask, airTask, statsTask, homesTask, pogTask, geologyTask, motionTask, asbestosTask, forestTask]);
+  const [overpassResult, tileResult, admin, prices, listings, solar, air, stats, homes, pog, geology, motion, asbestos, forestStand, schools] = await Promise.allSettled([osmTask, tilesTask, adminTask, pricesTask, listingsTask, solarTask, airTask, statsTask, homesTask, pogTask, geologyTask, motionTask, asbestosTask, forestTask, schoolsTask]);
   const osm = overpassResult.status === 'fulfilled' ? overpassResult : tileResult.status === 'fulfilled' ? { status: 'fulfilled' as const, value: { elements: tileResult.value, source: 'tiles' as const } } : overpassResult;
   const elements = osm.status === 'fulfilled' ? osm.value.elements : [];
   // Drive times to the commune seat and the voivodeship capital, located with the GUGiK geocoder (stable, unlike Overpass).
@@ -464,6 +500,7 @@ export async function fetchSiteInsights(input: { point: P; ring: P[]; area: numb
     motion: motion.status === 'fulfilled' ? motion.value : { status: 'error' },
     asbestos: asbestos.status === 'fulfilled' ? asbestos.value : { status: 'error', count: 0, onParcel: false },
     forestStand: forestStand.status === 'fulfilled' ? forestStand.value : { status: 'error' },
+    schools: schools.status === 'fulfilled' ? schools.value : { status: 'error', kindergartens: [], primary: [] },
     ...(solar.status === 'fulfilled' ? { solar: solar.value } : {}),
     ...(air.status === 'fulfilled' ? { air: air.value } : {}),
     ...(stats.status === 'fulfilled' ? { stats: stats.value } : {}),

@@ -444,7 +444,7 @@ import { track, record, setSource } from './core/funnel.ts';
   let viewer = null, view3d = false, parcelMap = null, mapActive = false;
   let originalAppearance = false;
   let C = compute();
-  let siteData=null,siteJob=Promise.resolve(),insightsJob=Promise.resolve(),siteKey='',siteTimer=0,siteState='idle',sitePanel=null,sitePrefetch={key:'',job:null};
+  let siteData=null,siteJob=Promise.resolve(),insightsJob=Promise.resolve(),siteKey='',siteTimer=0,siteState='idle',sitePanel=null,sitePrefetch={key:'',job:null},insightsPrefetch={key:'',job:null},siteInsights={key:'',data:null},terrainPrefetch={key:'',job:null};
   const parcelRing=()=>{const o=state.coordinates.projected.origin;return state.plot.map(p=>[o.x+p.x,o.y-p.y]);};
   /** Distance from the parcel to each utility network drawn on its GESUT layer image (1 m per pixel). */
   async function readNetworks(d,key){
@@ -457,9 +457,30 @@ import { track, record, setSource } from './core/funnel.ts';
     if(siteKey===key&&siteData){siteData.networkDistances=out;renderSitePanel();}
   }
   /** Roads, transit, prices and listings from the worker (OpenStreetMap, OSRM, RCN, Otodom, OLX). */
-  async function readInsights(d,key){
-    try{const r=await window.fetch('/api/site-insights',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({point:d.point,ring:parcelRing(),area:parcelArea(state)})});
-      if(r.ok&&siteKey===key&&siteData){siteData.insights=await r.json();renderSitePanel();}}catch{/* report without insights */}
+  // Raw registry and area answers stay in localStorage for a day, keyed by the parcel frame; the oldest go first when it is full.
+  const SITE_CACHE='site-cache-v1',DAY_MS=864e5;
+  const cacheAll=()=>{try{const all=JSON.parse(localStorage.getItem(SITE_CACHE)||'{}');for(const k of Object.keys(all))if(!(Date.now()-all[k].at<DAY_MS))delete all[k];return all;}catch{return {};}};
+  const cacheGet=(kind,key)=>cacheAll()[kind+'|'+key]?.data??null;
+  function cachePut(kind,key,data){
+    let entries=Object.entries({...cacheAll(),[kind+'|'+key]:{at:Date.now(),data}}).sort((a,b)=>b[1].at-a[1].at);
+    while(entries.length){try{localStorage.setItem(SITE_CACHE,JSON.stringify(Object.fromEntries(entries)));return;}catch{entries=entries.slice(0,-1);}}
+  }
+  const ringOf=scene=>{const o=scene.coordinates.projected.origin;return scene.plot.map(p=>[o.x+p.x,o.y-p.y]);};
+  /** The area analysis for a parcel frame: one request shared by the preview, the confirmed parcel and the report.
+   *  Complete answers are cached for a day; `fresh` (the report's retry) always asks the server again. */
+  function insightsFetch(key,body,fresh=false){
+    if(fresh||insightsPrefetch.key!==key){
+      const hit=fresh?null:cacheGet('ins',key);
+      insightsPrefetch={key,job:hit?Promise.resolve(hit):window.fetch('/api/site-insights',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+        .then(r=>{if(!r.ok)throw new Error('insights');return r.json();})
+        .then(async d=>{const {missingInsights}=await import('./core/site-insights.ts');if(!missingInsights(d).length)cachePut('ins',key,d);return d;})};
+    }
+    const job=insightsPrefetch.job;job.catch(()=>{if(insightsPrefetch.job===job)insightsPrefetch={key:'',job:null};});return job;
+  }
+  /** Fetches the area analysis of the current parcel and attaches it to the registry data, whichever of the two arrives first. */
+  async function readInsights(key,fresh=false){
+    const frame=siteFrame(state);if(!frame||frame.query!==key)return;
+    try{const d=await insightsFetch(key,{point:frame.point,ring:parcelRing(),area:parcelArea(state)},fresh);if(siteKey!==key)return;siteInsights={key,data:d};if(siteData){siteData.insights=d;renderSitePanel();}}catch{/* report without insights */}
   }
   /** Decodes the plan's building-line image and measures each edge's line distance (see buildingLineSetbacks). */
   async function readPlanLines(d,key){
@@ -521,11 +542,11 @@ import { track, record, setSource } from './core/funnel.ts';
     const frame=siteFrame(state),key=frame?.query??'';if(key===siteKey)return;
     siteKey=key;siteData=null;planSetbacks=[];clearTimeout(siteTimer);siteState=frame?'loading':'idle';renderSitePanel();if(!frame){siteJob=Promise.resolve();return;}
     // ponytail: 1.2 s debounce so dragging a corner does not query every registry on every frame
-    siteJob=new Promise(resolve=>{siteTimer=setTimeout(async()=>{try{const d=await siteFetch(key);if(siteKey===key){siteData=d;siteState='ready';void readPlanLines(d,key);void readPlanRules(d,key);void readNetworks(d,key);insightsJob=readInsights(d,key);}}catch{if(siteKey===key)siteState='error';}if(siteKey===key)renderSitePanel();resolve();},sitePrefetch.key===key?0:1200);});
+    siteJob=new Promise(resolve=>{siteTimer=setTimeout(async()=>{insightsJob=readInsights(key);terrainPrefetch={key,job:import('./core/terrain.ts').then(m=>m.sampleTerrain(state))};terrainPrefetch.job.catch(()=>{});try{const d=await siteFetch(key);if(siteKey===key){siteData=d;siteState='ready';if(siteInsights.key===key)d.insights=siteInsights.data;void readPlanLines(d,key);void readPlanRules(d,key);void readNetworks(d,key);}}catch{if(siteKey===key)siteState='error';}if(siteKey===key)renderSitePanel();resolve();},sitePrefetch.key===key?0:1200);});
   }
   // The registry query takes up to ~20 s, so it starts when a parcel is previewed; confirming that parcel reuses it.
   function siteFetch(key){
-    if(sitePrefetch.key!==key)sitePrefetch={key,job:window.fetch('/api/site-data?v=2&'+key).then(r=>{if(!r.ok)throw new Error('site data');return r.json();})};
+    if(sitePrefetch.key!==key){const hit=cacheGet('site',key);sitePrefetch={key,job:hit?Promise.resolve(hit):window.fetch('/api/site-data?v=2&'+key).then(r=>{if(!r.ok)throw new Error('site data');return r.json();}).then(d=>{cachePut('site',key,d);return d;})};}
     const job=sitePrefetch.job;job.catch(()=>{if(sitePrefetch.job===job)sitePrefetch={key:'',job:null};});return job;
   }
   // The boundary fence follows the parcel: corner edits move it, the gate stays on its edge where possible.
@@ -1332,10 +1353,10 @@ import { track, record, setSource } from './core/funnel.ts';
       }
       if(previous==='2d')setStageMode('2d');else if(previous==='map')await $('#view-map').onclick();
       if(closed)return;stage(1);
-      if(state.coordinates.projected&&!state.terrain){try{const {sampleTerrain}=await import('./core/terrain.ts');scene={...scene,terrain:await sampleTerrain(state)};}catch{/* report without terrain */}}
+      if(state.coordinates.projected&&!state.terrain){try{scene={...scene,terrain:terrainPrefetch.key===siteKey&&terrainPrefetch.job?await terrainPrefetch.job:await (await import('./core/terrain.ts')).sampleTerrain(state)};}catch{/* report without terrain */}}
       if(closed)return;stage(2);now.hidden=false;
       await Promise.race([siteJob,wait(25000),skipped]);if(closed)return;stage(3);
-      if(siteData?.insights?.osm?.status==='error')insightsJob=readInsights(siteData,siteKey);await Promise.race([insightsJob,wait(60000),skipped]);
+      if(siteData?.insights?.osm?.status==='error')insightsJob=readInsights(siteKey,true);await Promise.race([insightsJob,wait(60000),skipped]);
       if(closed)return;
       // Public services often fail once and answer the second time: list what is missing and offer to fetch it again.
       const {missingInsights}=await import('./core/site-insights.ts'),retry=$('#report-retry');
@@ -1350,7 +1371,7 @@ import { track, record, setSource } from './core/funnel.ts';
       retry.onclick=async()=>{
         retry.disabled=true;progress.hidden=false;frame.hidden=true;now.hidden=true;$('#report-print').disabled=true;progress.querySelector('b').textContent=bi('Fetching the missing data…','Pobieram brakujące dane…');
         if(siteState==='error'){stage(2);siteKey='';syncSiteData();await Promise.race([siteJob,wait(30000)]);}
-        stage(3);if(siteData)insightsJob=readInsights(siteData,siteKey);await Promise.race([insightsJob,wait(60000)]);
+        stage(3);insightsJob=readInsights(siteKey,true);await Promise.race([insightsJob,wait(60000)]);
         if(dialog.open)show();
       };
     }catch{if(dialog.open)dialog.close();toast(t('notAPlan'));}
@@ -1476,7 +1497,7 @@ import { track, record, setSource } from './core/funnel.ts';
   async function journeyMap(point){await $('#view-map').onclick();if(!parcelMap||!mapActive)throw new Error('Map unavailable');await parcelMap.ready;$('#map-cadastre').checked=true;parcelMap.setCadastre(true);if(point)parcelMap.focusLocation(point.longitude,point.latitude,point.label);}
   journey=mountParcelJourney({container:parcelPanel,stage:$('.stage'),fresh:freshVisit,language:()=>lang,getScene:()=>state,onIntroEnd:()=>{entryPending=false;requestAnimationFrame(()=>{fit();renderSheet();});},onExploreExample:()=>{freshScene=false;entryPending=false;exampleHouse();},
     lookupId:async id=>(await import('./core/uldk.ts')).lookupParcel(id),lookupAt:async(longitude,latitude)=>(await import('./core/uldk.ts')).lookupParcelAt(longitude,latitude),
-    showMap:journeyMap,showPreview:parcel=>{if(parcel){const f=siteFrame(parseScene({...state,...parcel,items:[],terrain:undefined}));if(f)siteFetch(f.query).catch(()=>{});}if(parcelMap){parcelMap.clearLocation();parcelMap.update(parcel?parseScene({...state,...parcel,items:[],terrain:undefined}):state);if(parcel)parcelMap.fitProject();}},
+    showMap:journeyMap,showPreview:parcel=>{if(parcel){const sc=parseScene({...state,...parcel,items:[],terrain:undefined}),f=siteFrame(sc);if(f){siteFetch(f.query).catch(()=>{});insightsFetch(f.query,{point:f.point,ring:ringOf(sc),area:parcelArea(sc)}).catch(()=>{});}}if(parcelMap){parcelMap.clearLocation();parcelMap.update(parcel?parseScene({...state,...parcel,items:[],terrain:undefined}):state);if(parcel)parcelMap.fitProject();}},
     applyParcel:parcel=>{entryPending=false;funnelStep('parcel');const next=parseScene({...state,...parcel,items:freshScene?[]:state.items,terrain:undefined});next.items=fitItemsToParcel(next);next.fences=next.fences.filter(f=>f.id!==BOUNDARY_FENCE_ID);{const f=boundaryFence(next.plot,facingEdge(next.plot,next.items.find(x=>x.type==='house')),bi('Boundary fence','Ogrodzenie działki'));if(f&&next.fences.length<12)next.fences.unshift(f);}applyPlan(next,t('planLoaded'));void gateToStreet();void ensureStreet();freshScene=false;setStageMode('2d');fit();render();if(!state.items.some(i=>i.type==='house'))void autoPlaceHouse();requestAnimationFrame(()=>{fit();renderSheet();});},activate:tab=>workspace.activate(tab),
     pickMap:()=>{mapPick=true;$('#map-pick').setAttribute('aria-pressed','true');},stopPicking:()=>{mapPick=false;$('#map-pick').setAttribute('aria-pressed','false');},
     showTopic:async topic=>{workspace.activate('parcel');await journeyMap();const ids={planning:['planning'],water:['flood','groundwater'],utilities:['utilities'],nature:['environment'],ground:['relief','landslides','mining','wells']}[topic];for(const id of mapOverlayIds){const enabled=ids.includes(id);$('#map-'+id).checked=enabled;parcelMap.setOverlay(id,enabled);}},reviewLayout:renderLayoutReview});
