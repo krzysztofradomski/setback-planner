@@ -444,7 +444,7 @@ import { track, record, setSource } from './core/funnel.ts';
   let viewer = null, view3d = false, parcelMap = null, mapActive = false;
   let originalAppearance = false;
   let C = compute();
-  let siteData=null,siteJob=Promise.resolve(),insightsJob=Promise.resolve(),siteKey='',siteTimer=0,siteState='idle',sitePanel=null;
+  let siteData=null,siteJob=Promise.resolve(),insightsJob=Promise.resolve(),siteKey='',siteTimer=0,siteState='idle',sitePanel=null,sitePrefetch={key:'',job:null};
   const parcelRing=()=>{const o=state.coordinates.projected.origin;return state.plot.map(p=>[o.x+p.x,o.y-p.y]);};
   /** Distance from the parcel to each utility network drawn on its GESUT layer image (1 m per pixel). */
   async function readNetworks(d,key){
@@ -521,7 +521,12 @@ import { track, record, setSource } from './core/funnel.ts';
     const frame=siteFrame(state),key=frame?.query??'';if(key===siteKey)return;
     siteKey=key;siteData=null;planSetbacks=[];clearTimeout(siteTimer);siteState=frame?'loading':'idle';renderSitePanel();if(!frame){siteJob=Promise.resolve();return;}
     // ponytail: 1.2 s debounce so dragging a corner does not query every registry on every frame
-    siteJob=new Promise(resolve=>{siteTimer=setTimeout(async()=>{try{const r=await fetch('/api/site-data?v=2&'+key);if(!r.ok)throw new Error('site data');const d=await r.json();if(siteKey===key){siteData=d;siteState='ready';void readPlanLines(d,key);void readPlanRules(d,key);void readNetworks(d,key);insightsJob=readInsights(d,key);}}catch{if(siteKey===key)siteState='error';}if(siteKey===key)renderSitePanel();resolve();},1200);});
+    siteJob=new Promise(resolve=>{siteTimer=setTimeout(async()=>{try{const d=await siteFetch(key);if(siteKey===key){siteData=d;siteState='ready';void readPlanLines(d,key);void readPlanRules(d,key);void readNetworks(d,key);insightsJob=readInsights(d,key);}}catch{if(siteKey===key)siteState='error';}if(siteKey===key)renderSitePanel();resolve();},sitePrefetch.key===key?0:1200);});
+  }
+  // The registry query takes up to ~20 s, so it starts when a parcel is previewed; confirming that parcel reuses it.
+  function siteFetch(key){
+    if(sitePrefetch.key!==key)sitePrefetch={key,job:window.fetch('/api/site-data?v=2&'+key).then(r=>{if(!r.ok)throw new Error('site data');return r.json();})};
+    const job=sitePrefetch.job;job.catch(()=>{if(sitePrefetch.job===job)sitePrefetch={key:'',job:null};});return job;
   }
   // The boundary fence follows the parcel: corner edits move it, the gate stays on its edge where possible.
   function syncBoundaryFence(){
@@ -1307,8 +1312,15 @@ import { track, record, setSource } from './core/funnel.ts';
   $('#b-svg').onclick=async()=>{try{const {projectSvg}=await import('./core/reports.ts');downloadFile(projectSvg(reportScene(),lang),'setback-plan.svg','image/svg+xml');}catch{toast(t('notAPlan'));}};
   // Full report in one click: 3D views with surroundings, terrain slope and all checks are gathered automatically.
   $('#b-report').onclick=async()=>{
-    const button=$('#b-report');if(button.disabled)return;button.disabled=true;funnelStep('report');toast(bi('Preparing the full report…','Przygotowuję pełny raport…'));
+    const button=$('#b-report');if(button.disabled)return;button.disabled=true;funnelStep('report');
     const wait=ms=>new Promise(r=>setTimeout(r,ms)),frames=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+    // The report opens at once with its stages listed: gathering 3D shots, registry data and the AI analysis can take a minute.
+    const dialog=$('#report-dialog'),progress=$('#report-progress'),frame=$('#report-frame'),now=$('#report-now');
+    const stages=[bi('3D views','Zdjęcia 3D'),bi('Terrain','Ukształtowanie terenu'),bi('Official registry data','Dane z rejestrów publicznych'),bi('Area analysis (AI, up to a minute)','Analiza okolicy (AI, do minuty)')];
+    const stage=i=>{progress.querySelector('ol').innerHTML=stages.map((n,j)=>`<li class="${j<i?'done':j===i?'now':'later'}">${esc(n)}</li>`).join('');};
+    let skip,closed=false;const skipped=new Promise(r=>{skip=r;});
+    progress.querySelector('b').textContent=bi('Preparing the full report…','Przygotowuję pełny raport…');now.textContent=bi('Show the report now','Pokaż raport teraz');now.hidden=true;now.onclick=()=>skip();
+    progress.hidden=false;frame.hidden=true;$('#report-print').disabled=true;stage(0);dialog.addEventListener('close',()=>{closed=true;skip();},{once:true});dialog.showModal();
     try{
       const {projectReport}=await import('./core/reports.ts'),previous=view3d?'3d':mapActive?'map':'2d';
       let shots=[],scene=reportScene();
@@ -1319,10 +1331,15 @@ import { track, record, setSource } from './core/funnel.ts';
         shots=viewer.snapshots(house).map(s=>({label:s.kind==='house'?bi('House close-up','Zbliżenie domu'):bi('Parcel and surroundings','Działka i otoczenie'),src:s.src}));
       }
       if(previous==='2d')setStageMode('2d');else if(previous==='map')await $('#view-map').onclick();
+      if(closed)return;stage(1);
       if(state.coordinates.projected&&!state.terrain){try{const {sampleTerrain}=await import('./core/terrain.ts');scene={...scene,terrain:await sampleTerrain(state)};}catch{/* report without terrain */}}
-      await Promise.race([siteJob,wait(25000)]);if(siteData?.insights?.osm?.status==='error')insightsJob=readInsights(siteData,siteKey);await Promise.race([insightsJob,wait(60000)]);
-      $('#report-frame').srcdoc=projectReport(scene,lang,new Date().toISOString(),{screenshots:shots,neighbours:lastContext?.buildings.length?lastContext.buildings:undefined,exteriorFor,site:siteData??undefined});$('#report-dialog').showModal();
-    }catch{toast(t('notAPlan'));}
+      if(closed)return;stage(2);now.hidden=false;
+      await Promise.race([siteJob,wait(25000),skipped]);if(closed)return;stage(3);
+      if(siteData?.insights?.osm?.status==='error')insightsJob=readInsights(siteData,siteKey);await Promise.race([insightsJob,wait(60000),skipped]);
+      if(closed)return;
+      frame.srcdoc=projectReport(scene,lang,new Date().toISOString(),{screenshots:shots,neighbours:lastContext?.buildings.length?lastContext.buildings:undefined,exteriorFor,site:siteData??undefined});
+      progress.hidden=true;frame.hidden=false;$('#report-print').disabled=false;
+    }catch{if(dialog.open)dialog.close();toast(t('notAPlan'));}
     finally{button.disabled=false;}
   };
   $('#report-print').onclick=()=>$('#report-frame').contentWindow.print();
@@ -1445,7 +1462,7 @@ import { track, record, setSource } from './core/funnel.ts';
   async function journeyMap(point){await $('#view-map').onclick();if(!parcelMap||!mapActive)throw new Error('Map unavailable');await parcelMap.ready;$('#map-cadastre').checked=true;parcelMap.setCadastre(true);if(point)parcelMap.focusLocation(point.longitude,point.latitude,point.label);}
   journey=mountParcelJourney({container:parcelPanel,stage:$('.stage'),fresh:freshVisit,language:()=>lang,getScene:()=>state,onIntroEnd:()=>{entryPending=false;requestAnimationFrame(()=>{fit();renderSheet();});},onExploreExample:()=>{freshScene=false;entryPending=false;exampleHouse();},
     lookupId:async id=>(await import('./core/uldk.ts')).lookupParcel(id),lookupAt:async(longitude,latitude)=>(await import('./core/uldk.ts')).lookupParcelAt(longitude,latitude),
-    showMap:journeyMap,showPreview:parcel=>{if(parcelMap){parcelMap.clearLocation();parcelMap.update(parcel?parseScene({...state,...parcel,items:[],terrain:undefined}):state);if(parcel)parcelMap.fitProject();}},
+    showMap:journeyMap,showPreview:parcel=>{if(parcel){const f=siteFrame(parseScene({...state,...parcel,items:[],terrain:undefined}));if(f)siteFetch(f.query).catch(()=>{});}if(parcelMap){parcelMap.clearLocation();parcelMap.update(parcel?parseScene({...state,...parcel,items:[],terrain:undefined}):state);if(parcel)parcelMap.fitProject();}},
     applyParcel:parcel=>{entryPending=false;funnelStep('parcel');const next=parseScene({...state,...parcel,items:freshScene?[]:state.items,terrain:undefined});next.items=fitItemsToParcel(next);next.fences=next.fences.filter(f=>f.id!==BOUNDARY_FENCE_ID);{const f=boundaryFence(next.plot,facingEdge(next.plot,next.items.find(x=>x.type==='house')),bi('Boundary fence','Ogrodzenie działki'));if(f&&next.fences.length<12)next.fences.unshift(f);}applyPlan(next,t('planLoaded'));void gateToStreet();void ensureStreet();freshScene=false;setStageMode('2d');fit();render();if(!state.items.some(i=>i.type==='house'))void autoPlaceHouse();requestAnimationFrame(()=>{fit();renderSheet();});},activate:tab=>workspace.activate(tab),
     pickMap:()=>{mapPick=true;$('#map-pick').setAttribute('aria-pressed','true');},stopPicking:()=>{mapPick=false;$('#map-pick').setAttribute('aria-pressed','false');},
     showTopic:async topic=>{workspace.activate('parcel');await journeyMap();const ids={planning:['planning'],water:['flood','groundwater'],utilities:['utilities'],nature:['environment'],ground:['relief','landslides','mining','wells']}[topic];for(const id of mapOverlayIds){const enabled=ids.includes(id);$('#map-'+id).checked=enabled;parcelMap.setOverlay(id,enabled);}},reviewLayout:renderLayoutReview});

@@ -667,6 +667,7 @@ body {
   display: none;
 }
 .workspace .toast {
+  z-index: 8; /* above the fit verdict bar (z-index 6) */
   bottom: 70px;
   font-size: 13.5px;
   padding: 10px 16px;

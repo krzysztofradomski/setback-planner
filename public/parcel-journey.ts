@@ -94,6 +94,7 @@ const words = {
     exampleBadge: "Example project · not your parcel",
     back: "Back to search",
     close: "Close introduction",
+    openingMap: "Opening the map…",
     placeHint: "This pin marks the town or street, not a confirmed parcel. Click your parcel on the map.",
     drawingHouse: "House",
     drawingFits: "Fits, 4 m from every boundary",
@@ -163,6 +164,7 @@ const words = {
     exampleBadge: "Projekt przykładowy · to nie Twoja działka",
     back: "Wróć do wyszukiwania",
     close: "Zamknij wprowadzenie",
+    openingMap: "Otwieram mapę…",
     placeHint: "Pinezka wskazuje miejscowość lub ulicę, a nie potwierdzoną działkę. Kliknij swoją działkę na mapie.",
     drawingHouse: "Dom",
     drawingFits: "Mieści się w odstępie 4 m",
@@ -260,10 +262,7 @@ export function mountParcelJourney(o: Options) {
     leaveIntro();
     cancel();
     o.activate("project");
-    o.reviewLayout();
-    document
-      .querySelector("#review-layout")
-      ?.scrollIntoView({ block: "start" });
+    o.reviewLayout(); // activate() already scrolled the rail to the top, where the review sits
   }
   function status(message: string, error = false) {
     const e = root.querySelector<HTMLElement>(".journey-status")!;
@@ -412,8 +411,12 @@ export function mountParcelJourney(o: Options) {
     app.classList.add("journey-discovery");
     cancel();
     o.activate("parcel");
+    const ticket = revision;
+    status(w().openingMap);
+    setBusy(true);
     try {
       await o.showMap(point);
+      if (ticket === revision) setBusy(false);
       picking = true;
       o.pickMap();
       // An exact address or GPS point usually sits on the right parcel: preview it straight away; the map stays
@@ -423,6 +426,7 @@ export function mountParcelJourney(o: Options) {
       if (exact) void previewAt(point.longitude, point.latitude);
     } catch {
       status(w().failed, true);
+      if (ticket === revision) setBusy(false);
     }
   }
   async function locate() {

@@ -45,6 +45,9 @@ export function createParcelMap(container:HTMLElement,onError:(source?:string)=>
     map.addLayer({id:'project-line',type:'line',source:'project',paint:{'line-color':['match',['get','kind'],'parcel','#294d2b','#ab542c'],'line-width':2}});
     sources();if(current)update(current);resolve();
   }));
+  // A spinner while tiles or layers load, so a bare parcel outline on an empty map does not look finished.
+  container.classList.add('map-loading');
+  map.on('dataloading',()=>container.classList.add('map-loading'));map.on('idle',()=>container.classList.remove('map-loading'));
   const observer=new ResizeObserver(()=>map.resize());observer.observe(container);
   return {ready,update,fitProject,
     focusLocation(longitude:number,latitude:number,label:string){if(!Number.isFinite(longitude)||!Number.isFinite(latitude)||longitude<13||longitude>25||latitude<48||latitude>56)throw new Error('Outside supported region');locationMarker?.remove();locationMarker=new Marker({color:'#365f44'}).setLngLat([longitude,latitude]).setPopup(new Popup().setText(label.slice(0,300))).addTo(map);map.jumpTo({center:[longitude,latitude],zoom:17});},
