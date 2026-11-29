@@ -124,6 +124,38 @@ export function summaryWriteUp(c: InsightContext, f: InsightFacts) {
 
 const dataImage = (src?: string) => src && src.length < 4e6 && /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(src) ? src : '';
 const fmtDate = (iso: string) => iso.split('-').reverse().join('.');
+/** One row of tiles near the top: where prices, residents, businesses and public investment are heading, each linking
+ *  to its full section. Only years with at least 3 sales count for prices; investment compares 3-year averages. */
+export function trendSummary(c: InsightContext, f: InsightFacts) {
+  const pl = c.lang === 'pl', T = (en: string, plText: string) => pl ? plText : en, ins = f.ins, st = ins?.stats;
+  if (!ins) return '';
+  const n = (v: number) => new Intl.NumberFormat(pl ? 'pl-PL' : 'en-GB').format(Math.round(v)), zl = (v: number) => `${n(v)} zł`;
+  const pct = (a: number, b: number) => (b / a - 1) * 100;
+  type Tile = { label: string; value: string; change?: number; span?: string; href: string };
+  const tiles: Tile[] = [];
+  const prices = (label: string, t: { year: number; count: number; median: number }[] | undefined, unit: (v: number) => string, href: string) => {
+    const solid = (t ?? []).filter(y => y.count >= 3), a = solid[0], b = solid[solid.length - 1];
+    if (b) tiles.push({ label, value: unit(b.median), ...(a !== b ? { change: pct(a.median, b.median), span: `${a.year}–${b.year}` } : { span: String(b.year) }), href });
+  };
+  prices(T('Land price', 'Cena gruntu'), ins.prices.trend, v => `${n(v)} zł/m²`, '#t-land');
+  prices(T('House price', 'Cena domu'), ins.homes?.houses.trend, zl, '#t-houses');
+  prices(T('Flat price', 'Cena mieszkania'), ins.homes?.flats.trend, v => `${n(v)} zł/m²`, '#t-flats');
+  const series = (label: string, xs: { year: string; val: number }[] | undefined, unit: (v: number) => string) => {
+    const a = xs?.[0], b = xs?.[xs.length - 1];
+    if (a && b && a !== b) tiles.push({ label, value: unit(b.val), change: pct(a.val, b.val), span: `${a.year}–${b.year}`, href: '#t-commune' });
+  };
+  series(T('Residents', 'Mieszkańcy'), st?.population, n);
+  series(T('Businesses per 10,000 residents', 'Firmy na 10 tys. mieszkańców'), st?.businesses, n);
+  const inv = st?.investment ?? [];
+  if (inv.length >= 6) {
+    const avg = (xs: { val: number }[]) => xs.reduce((s, x) => s + x.val, 0) / xs.length, early = inv.slice(0, 3), late = inv.slice(-3);
+    tiles.push({ label: T('Commune investment per resident (3-year average)', 'Inwestycje gminy na mieszkańca (średnia z 3 lat)'), value: zl(avg(late)), change: pct(avg(early), avg(late)), span: `${early[0].year}–${early[2].year} → ${late[0].year}–${late[2].year}`, href: '#t-commune' });
+  }
+  if (!tiles.length) return '';
+  const arrow = (v?: number) => v === undefined ? '' : Math.abs(v) < 1 ? '→' : v > 0 ? '↑' : '↓';
+  return `<section class="trends-at-a-glance"><h2>${T('Trends at a glance', 'Trendy w skrócie')}</h2><div class="glance">${tiles.map(t => `<a class="glance-tile" href="${t.href}"><small>${esc(t.label)}</small><b>${esc(t.value)}</b><em>${t.change !== undefined ? `${arrow(t.change)} ${t.change >= 0 ? '+' : ''}${esc(new Intl.NumberFormat(pl ? 'pl-PL' : 'en-GB', { maximumFractionDigits: 1 }).format(t.change))}% · ` : ''}${esc(t.span ?? '')}</em></a>`).join('')}</div><p><small>${T('Latest value and change over the period shown; prices are medians from notarial deeds (RCN), commune figures from GUS. Click a tile for details.', 'Ostatnia wartość i zmiana w podanym okresie; ceny to mediany z aktów notarialnych (RCN), dane gminy z GUS. Kliknij kafelek, aby zobaczyć szczegóły.')}</small></p></section>`;
+}
+
 /** Risks, strengths, detailed analysis, land history, prices, listings and checklist. */
 export function insightSections(c: InsightContext, f: InsightFacts) {
   const pl = c.lang === 'pl', T = (en: string, plText: string) => pl ? plText : en, site = c.site, osm = f.osm, ins = f.ins;
@@ -178,11 +210,32 @@ export function insightSections(c: InsightContext, f: InsightFacts) {
     [T('Nearest station', 'Najbliższa stacja'), `${air.station}, ${dec(air.distance / 1000, pl)} km`],
     [T('Index at report time', 'Indeks w chwili raportu'), `${air.index}${air.at ? ` (${air.at})` : ''}`],
   ]) + `<p><small>${T('A single reading, not a yearly average.', 'Pojedynczy odczyt, nie średnia roczna.')}</small></p>` : `<p>${T('GIOŚ did not answer.', 'GIOŚ nie odpowiedział.')}</p>`);
-  const years = st ? [...new Set([...st.population, ...st.dwellings, ...st.migration].map(x => x.year))].sort() : [];
+  const years = st ? [...new Set([...st.population, ...st.dwellings, ...st.migration].map(x => x.year))].sort().slice(-6) : [];
   const statRow = (label: string, xs: Stat[]) => xs.length ? `<tr><td>${esc(label)}</td>${years.map(y => { const v = xs.find(x => x.year === y); return `<td class="num">${v ? esc(n0(v.val)) : '–'}</td>`; }).join('')}</tr>` : '';
   const popChange = st && st.population.length > 1 ? (st.population[st.population.length - 1].val - st.population[0].val) / st.population[0].val * 100 : undefined;
   const last = st?.buildMonths[st.buildMonths.length - 1];
+  /** Residents gained or lost each year as bars either side of zero: total counts barely move on a chart, changes do. */
+  const popTrend = (xs: Stat[]) => {
+    const steps = xs.slice(1).map((x, i) => ({ year: x.year, diff: x.val - xs[i].val, val: x.val }));
+    if (steps.length < 2) return '';
+    const top = Math.max(...steps.map(s => Math.abs(s.diff)), 1);
+    return `<div class="trend pop"><p><b>${T('Residents gained or lost each year', 'Przyrost lub ubytek mieszkańców rok do roku')}</b></p>${[...steps].reverse().map(s => { const w = Math.round(Math.abs(s.diff) / top * 50); return `<div class="trend-row"><span>${esc(s.year)}</span><span class="pop-bar"><i class="${s.diff < 0 ? 'down' : 'up'}" style="width:${w}%;${s.diff < 0 ? `margin-left:${50 - w}%` : 'margin-left:50%'}"></i></span><b>${s.diff > 0 ? '+' : ''}${esc(n0(s.diff))}</b><small>${esc(n0(s.val))}</small></div>`; }).join('')}<p><small>${T('Change against the year before; the right column is the population that year.', 'Zmiana względem poprzedniego roku; w prawej kolumnie liczba mieszkańców w danym roku.')}</small></p></div>`;
+  };
+  /** Plain bars from zero, newest year first; `note` adds a small detail column. */
+  const bars = (title: string, xs: Stat[], unit: (v: number) => string, note?: (year: string) => string) => {
+    if (xs.length < 2) return '';
+    const top = Math.max(...xs.map(x => x.val), 1);
+    return `<div class="trend"><p><b>${esc(title)}</b></p>${[...xs].reverse().map(x => `<div class="trend-row"><span>${esc(x.year)}</span><i style="width:${Math.max(2, Math.round(x.val / top * 100))}%"></i><b>${esc(unit(x.val))}</b><small>${note ? esc(note(x.year)) : ''}</small></div>`).join('')}</div>`;
+  };
+  const biz = st?.businesses ?? [], bizFirst = biz[0], bizLast = biz[biz.length - 1], inv = st?.investment ?? [];
+  const at = (xs: Stat[] | undefined, year: string) => xs?.find(x => x.year === year)?.val;
+  const economy = st && (biz.length > 1 || inv.length > 1) ? card(T('Investment and business', 'Inwestycje i przedsiębiorczość'), `GUS, Bank Danych Lokalnych · ${st.unit}`,
+    `${bars(T('Commune investment spending per resident', 'Wydatki inwestycyjne gminy na mieszkańca'), inv, v => `${n0(Math.round(v))} zł`)}
+    ${bars(T('Businesses per 10,000 residents (REGON)', 'Podmioty gospodarcze na 10 tys. mieszkańców (REGON)'), biz, v => n0(v), y => { const nw = at(st.newBusinesses, y), cl = at(st.closedBusinesses, y); return nw !== undefined && cl !== undefined ? `+${n0(nw)} / −${n0(cl)}` : ''; })}
+    <p>${bizFirst && bizLast && bizFirst !== bizLast ? esc(T(`Businesses per 10,000 residents: ${n0(bizFirst.val)} (${bizFirst.year}) → ${n0(bizLast.val)} (${bizLast.year}), ${dec((bizLast.val / bizFirst.val - 1) * 100, pl)}%.`, `Podmioty na 10 tys. mieszkańców: ${n0(bizFirst.val)} (${bizFirst.year}) → ${n0(bizLast.val)} (${bizLast.year}), ${(bizLast.val >= bizFirst.val ? '+' : '') + dec((bizLast.val / bizFirst.val - 1) * 100, pl)}%.`)) : ''}</p>
+    <p><small>${T('Commune-wide figures, not just this street. Investment covers schools, roads, utilities and other public projects paid by the commune; businesses include shops, services, firms and sole traders. +new / −closed: businesses registered and removed per 10,000 residents that year.', 'Dane dla całej gminy, nie tylko okolicy działki. Inwestycje to szkoły, drogi, sieci i inne projekty finansowane przez gminę; podmioty to sklepy, usługi, firmy i jednoosobowe działalności. +nowe / −wykreślone: podmioty zarejestrowane i wykreślone w danym roku na 10 tys. mieszkańców.')}</small></p>`, 'wide') : '';
   const commune = card(T('The commune in numbers', 'Gmina w liczbach'), `GUS, Bank Danych Lokalnych${st ? ' · ' + st.unit : ''}`, st ? `<table class="stats"><tr><th></th>${years.map(y => `<th class="num">${esc(y)}</th>`).join('')}</tr>${statRow(T('Residents', 'Ludność'), st.population)}${statRow(T('New homes completed', 'Mieszkania oddane'), st.dwellings)}${statRow(T('Net migration', 'Saldo migracji'), st.migration)}</table>
+    ${popTrend(st.population)}
     <p>${popChange !== undefined ? esc(T(`Residents ${popChange >= 0 ? '+' : ''}${dec(popChange, pl)}% (${st.population[0].year}–${st.population[st.population.length - 1].year}).`, `Ludność ${popChange >= 0 ? '+' : ''}${dec(popChange, pl)}% (${st.population[0].year}–${st.population[st.population.length - 1].year}).`)) : ''}${last ? ' ' + esc(T(`A new single-family house took ${dec(last.val, pl)} months to build on average (${last.year}).`, `Budowa domu jednorodzinnego trwała średnio ${dec(last.val, pl)} mies. (${last.year}).`)) : ''}</p>` : `<p>${T('GUS did not answer.', 'GUS nie odpowiedział.')}</p>`, 'wide');
   const lr = f.lr, excerpt = (label: string, text?: string) => text?.trim() ? `<p><small>${esc(label)}</small></p><pre class="kw">${esc(text.trim().slice(0, 2000))}${text.trim().length > 2000 ? '…' : ''}</pre>` : '';
   const register = lr && (lr.number || lr.section3 || lr.section4) ? card(T('Land register', 'Księga wieczysta'), T('Pasted from the EKW register browser (Ministry of Justice)', 'Wklejone z przeglądarki EKW (Ministerstwo Sprawiedliwości)'), rows([
@@ -192,24 +245,24 @@ export function insightSections(c: InsightContext, f: InsightFacts) {
   const shots = (site?.history ?? []).filter(h => dataImage(h.image));
   const history = shots.length ? `<h2>${T('Land history: archival orthophotos', 'Historia terenu: archiwalne ortofotomapy')}</h2><p>${T('Compare the pictures for old ponds, dumps, embankments or cleared forest: they change foundation costs.', 'Porównaj zdjęcia: dawne stawy, wysypiska, nasypy czy wycinki lasu zmieniają koszt fundamentów.')}</p><div class="views">${shots.map(h => `<figure><img alt="${esc(fmtDate(h.date))}" src="${dataImage(h.image)}"><figcaption>${esc(fmtDate(h.date))} · ${esc(h.series)} · GUGiK</figcaption></figure>`).join('')}${dataImage(site!.ortho.image) ? `<figure><img alt="" src="${dataImage(site!.ortho.image)}"><figcaption>${T('Current mosaic', 'Obecna mozaika')} · GUGiK</figcaption></figure>` : ''}</div>` : '';
   const p = ins?.prices, num = (v: number) => new Intl.NumberFormat('pl-PL').format(Math.round(v));
-  /** Yearly medians as bars, oldest first; years with fewer than 3 sales are faded because one deal can swing them. */
+  /** Yearly medians as bars, newest first like the sale tables; years with fewer than 3 sales are faded because one deal can swing them. */
   const trend = (t: { year: number; count: number; median: number }[] | undefined, unit: (v: number) => string) => {
     if (!t || t.length < 2) return '';
     const top = Math.max(...t.map(y => y.median)), solid = t.filter(y => y.count >= 3), a = solid[0], b = solid[solid.length - 1];
     const change = a && b && a !== b ? Math.round((b.median / a.median - 1) * 100) : undefined;
-    return `<div class="trend"><p><b>${T('Trend by year', 'Trend w kolejnych latach')}</b>${change !== undefined ? ` · ${T(`median ${change >= 0 ? '+' : ''}${change}% from ${a.year} to ${b.year}`, `mediana ${change >= 0 ? '+' : ''}${change}% od ${a.year} do ${b.year} r.`)}` : ''}</p>${t.map(y => `<div class="trend-row${y.count < 3 ? ' few' : ''}"><span>${y.year}</span><i style="width:${Math.max(4, Math.round(y.median / top * 100))}%"></i><b>${esc(unit(y.median))}</b><small>${y.count} ${T(y.count === 1 ? 'sale' : 'sales', 'transakcji')}</small></div>`).join('')}<p><small>${T('Median per calendar year; faded years have fewer than 3 sales.', 'Mediana w roku kalendarzowym; lata wyblakłe mają mniej niż 3 transakcje.')}</small></p></div>`;
+    return `<div class="trend"><p><b>${T('Trend by year', 'Trend w kolejnych latach')}</b>${change !== undefined ? ` · ${T(`median ${change >= 0 ? '+' : ''}${change}% from ${a.year} to ${b.year}`, `mediana ${change >= 0 ? '+' : ''}${change}% od ${a.year} do ${b.year} r.`)}` : ''}</p>${[...t].reverse().map(y => `<div class="trend-row${y.count < 3 ? ' few' : ''}"><span>${y.year}</span><i style="width:${Math.max(4, Math.round(y.median / top * 100))}%"></i><b>${esc(unit(y.median))}</b><small>${y.count} ${T(y.count === 1 ? 'sale' : 'sales', 'transakcji')}</small></div>`).join('')}<p><small>${T('Median per calendar year; faded years have fewer than 3 sales.', 'Mediana w roku kalendarzowym; lata wyblakłe mają mniej niż 3 transakcje.')}</small></p></div>`;
   };
   const homes = ins?.homes, home = (kind: 'houses' | 'flats') => {
     const h = homes?.[kind], flats = kind === 'flats';
     if (!h) return '';
     const title = flats ? T('Flat prices nearby', 'Ceny mieszkań w okolicy') : T('House prices nearby', 'Ceny domów w okolicy');
-    if (h.status !== 'ok') return `<h2>${title}</h2><p>${h.status === 'error' ? T('The price register did not respond.', 'Rejestr cen nie odpowiedział.') : flats ? T('No flat sales in the price register nearby.', 'Brak transakcji mieszkaniami w rejestrze cen w okolicy.') : T('No house sales in the price register nearby.', 'Brak transakcji domami w rejestrze cen w okolicy.')}</p>`;
+    if (h.status !== 'ok') return `<h2 id="t-${kind}">${title}</h2><p>${h.status === 'error' ? T('The price register did not respond.', 'Rejestr cen nie odpowiedział.') : flats ? T('No flat sales in the price register nearby.', 'Brak transakcji mieszkaniami w rejestrze cen w okolicy.') : T('No house sales in the price register nearby.', 'Brak transakcji domami w rejestrze cen w okolicy.')}</p>`;
     const unit = flats ? (v: number) => `${num(v)} zł/m²` : (v: number) => zl(v);
-    return `<h2>${title}</h2><section class="cards"><div class="card"><small>${flats ? T('Median price per m²', 'Mediana ceny za m²') : T('Median house price', 'Mediana ceny domu')}</small><b>${esc(unit(h.median!))}</b><em>${esc(unit(h.q1!))} – ${esc(unit(h.q3!))} · ${h.count} ${T('sales', 'transakcji')}</em></div></section>${trend(h.trend, unit)}
+    return `<h2 id="t-${kind}">${title}</h2><section class="cards"><div class="card"><small>${flats ? T('Median price per m²', 'Mediana ceny za m²') : T('Median house price', 'Mediana ceny domu')}</small><b>${esc(unit(h.median!))}</b><em>${esc(unit(h.q1!))} – ${esc(unit(h.q3!))} · ${h.count} ${T('sales', 'transakcji')}</em></div></section>${trend(h.trend, unit)}
     <table><tr><th>${T('Date', 'Data')}</th><th>${T('Place', 'Miejscowość')}</th>${flats ? `<th>${T('Floor area', 'Pow. użytkowa')}</th>` : ''}<th>${T('Price', 'Cena')}</th>${flats ? '<th>zł/m²</th>' : ''}</tr>${h.sales.map(s => `<tr><td>${esc(fmtDate(s.date))}</td><td>${esc(s.place ?? '')}</td>${flats ? `<td>${esc(String(s.area).replace('.', ','))} m²</td>` : ''}<td>${esc(zl(s.price))}</td>${flats ? `<td>${num(s.perM2!)}</td>` : ''}</tr>`).join('')}</table>
     <p><small>${flats ? T(`Flats sold on the open market within ${p!.radius / 1000} km in the last 4 years, priced per m² of usable floor area; RCN, GUGiK.`, `Mieszkania sprzedane na wolnym rynku w promieniu ${String(p!.radius / 1000).replace('.', ',')} km w ostatnich 4 latach, cena za m² powierzchni użytkowej; RCN, GUGiK.`) : T(`Houses with their plots sold on the open market within ${p!.radius / 1000} km in the last 4 years, whole price (the register rarely gives a house's floor area); RCN, GUGiK.`, `Domy z działką sprzedane na wolnym rynku w promieniu ${String(p!.radius / 1000).replace('.', ',')} km w ostatnich 4 latach, cena całej nieruchomości (rejestr rzadko podaje powierzchnię domu); RCN, GUGiK.`)}</small></p>`;
   };
-  const prices = ins ? `<h2>${T('Prices and valuation', 'Ceny i wycena')}</h2>${p?.status === 'ok' ? `<section class="cards"><div class="card"><small>${T('Median notarial price', 'Mediana cen z aktów notarialnych')}</small><b>${p.median} zł/m²</b><em>${p.q1}–${p.q3} zł/m² · ${p.count} ${T('sales', 'transakcji')}</em></div><div class="card"><small>${T('Estimated land value', 'Szacunkowa wartość gruntu')}</small><b>${zl(p.estimate!)}</b><em>${zl(p.q1! * c.area)} – ${zl(p.q3! * c.area)}</em></div></section>${trend(p.trend, v => `${num(v)} zł/m²`)}
+  const prices = ins ? `<h2 id="t-land">${T('Prices and valuation', 'Ceny i wycena')}</h2>${p?.status === 'ok' ? `<section class="cards"><div class="card"><small>${T('Median notarial price', 'Mediana cen z aktów notarialnych')}</small><b>${p.median} zł/m²</b><em>${p.q1}–${p.q3} zł/m² · ${p.count} ${T('sales', 'transakcji')}</em></div><div class="card"><small>${T('Estimated land value', 'Szacunkowa wartość gruntu')}</small><b>${zl(p.estimate!)}</b><em>${zl(p.q1! * c.area)} – ${zl(p.q3! * c.area)}</em></div></section>${trend(p.trend, v => `${num(v)} zł/m²`)}
     <table><tr><th>${T('Date', 'Data')}</th><th>${T('Place', 'Miejscowość')}</th><th>${T('Area', 'Powierzchnia')}</th><th>${T('Price', 'Cena')}</th><th>zł/m²</th></tr>${p.sales.map(s => `<tr><td>${esc(fmtDate(s.date))}</td><td>${esc(s.place ?? '')}</td><td>${esc(m(s.area))}²</td><td>${esc(zl(s.price))}</td><td>${s.perM2}</td></tr>`).join('')}</table>
     <p><small>${T(`Undeveloped land sold on the open market within ${p.radius / 1000} km in the last 4 years${p.buildingOnly ? ' (housing land only)' : ''}; national price register RCN, GUGiK. Indicative only: a valuation needs a licensed appraiser.`, `Grunty niezabudowane sprzedane na wolnym rynku w promieniu ${String(p.radius / 1000).replace('.', ',')} km w ostatnich 4 latach${p.buildingOnly ? ' (tylko tereny pod zabudowę mieszkaniową)' : ''}; Rejestr Cen Nieruchomości, GUGiK. Wartość poglądowa – wycenę sporządza rzeczoznawca majątkowy.`)}</small></p>` : `<p>${p?.status === 'error' ? T('The price register did not respond.', 'Rejestr cen nie odpowiedział.') : T('No comparable land sales in the price register nearby.', 'Brak porównywalnych transakcji gruntami w rejestrze cen w okolicy.')}</p>`}` : '';
   const l = ins?.listings, listed = l?.items.filter(i => i.price) ?? [], perM2 = listed.filter(i => i.perM2).map(i => i.perM2!).sort((a, b) => a - b);
@@ -217,7 +270,7 @@ export function insightSections(c: InsightContext, f: InsightFacts) {
   return `<h2>${T('Risks to check', 'Ryzyka do sprawdzenia')}</h2>${list(f.risks, 'risks')}
   <h2>${T('Strengths', 'Mocne strony')}</h2>${list(f.strengths, 'strengths')}
   <h2>${T('Detailed analysis', 'Szczegółowa analiza')}</h2>${osm?.status === 'error' ? `<p><small>${T('OpenStreetMap did not answer in time: road, transport and surroundings are missing. Generate the report again in a moment.', 'OpenStreetMap nie odpowiedział na czas: brak danych o drodze, komunikacji i otoczeniu. Wygeneruj raport ponownie za chwilę.')}</small></p>` : ''}<div class="sitegrid">${ground}${media}${access}${nature}${daily}${register}</div>
-  ${ins ? `<h2>${T('Energy, air and the commune', 'Energia, powietrze i gmina')}</h2><div class="sitegrid">${solar}${airCard}${commune}</div>` : ''}
+  ${ins ? `<h2 id="t-commune">${T('Energy, air and the commune', 'Energia, powietrze i gmina')}</h2><div class="sitegrid">${solar}${airCard}${commune}${economy}</div>` : ''}
   ${history}${prices}${home('houses')}${home('flats')}${listings}
   <h2>${T('Checklist before buying and designing', 'Lista kontrolna przed zakupem i projektem')}</h2><ol class="checks">${[...new Set(f.checks)].map(x => `<li>${esc(x)}</li>`).join('')}</ol>`;
 }

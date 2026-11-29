@@ -23,7 +23,7 @@ export interface SiteInsights {
   /** GIOŚ: the current air-quality index at the nearest state monitoring station. */
   air?: { station: string; distance: number; index: string; at: string };
   /** GUS Bank Danych Lokalnych: the commune's yearly figures. */
-  stats?: { unit: string; population: Stat[]; dwellings: Stat[]; migration: Stat[]; buildMonths: Stat[] };
+  stats?: { unit: string; population: Stat[]; dwellings: Stat[]; migration: Stat[]; buildMonths: Stat[]; investment?: Stat[]; businesses?: Stat[]; newBusinesses?: Stat[]; closedBusinesses?: Stat[] };
   drives: (Near & { km: number; minutes: number })[];
   prices: { status: 'ok' | 'none' | 'error'; radius: number; count: number; median?: number; q1?: number; q3?: number; estimate?: number; buildingOnly?: boolean; sales: Sale[]; trend?: YearMedian[] };
   /** Neighbourhood context from the same register: whole-house prices and flat prices per m². */
@@ -51,7 +51,7 @@ export function pointsToParcel(ring: P[], points: P[]): number | null {
 }
 const median = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b), m = s.length / 2; return s.length % 2 ? s[Math.floor(m)] : (s[m - 1] + s[m]) / 2; };
 const quantile = (xs: number[], q: number) => { const s = [...xs].sort((a, b) => a - b), i = (s.length - 1) * q, lo = Math.floor(i); return s[lo] + (s[Math.ceil(i)] - s[lo]) * (i - lo); };
-/** Yearly medians of `value`, oldest year first, so a price trend reads left to right. */
+/** Yearly medians of `value`, oldest year first (the report lists them newest first). */
 export function yearTrend<T extends { date: string }>(items: T[], value: (t: T) => number | undefined): YearMedian[] {
   const by = new Map<number, number[]>();
   for (const t of items) { const v = value(t), y = Number(t.date.slice(0, 4)); if (v !== undefined && Number.isFinite(v)) by.set(y, [...by.get(y) ?? [], v]); }
@@ -118,10 +118,13 @@ export function readAqIndex(j: { AqIndex?: Record<string, string | number | null
   return { station: station.name, distance: station.distance, index, at: String(at ?? '') };
 }
 /** GUS BDL variables: population (72305), dwellings completed (748601), net migration (1365234), months to build a new single-family house (747069). */
-export const bdlVariables = { population: 72305, dwellings: 748601, migration: 1365234, buildMonths: 747069 } as const;
+// investment: the commune's investment spending per resident (zł); businesses: REGON entities per 10 000 residents, new and removed.
+export const bdlVariables = { population: 72305, dwellings: 748601, migration: 1365234, buildMonths: 747069, investment: 1725023, businesses: 60530, newBusinesses: 60529, closedBusinesses: 60528 } as const;
 export function readBdl(j: { results?: { id: number | string; values?: { year: string; val: number }[] }[] }, unit: string): NonNullable<SiteInsights['stats']> {
-  const series = (id: number) => (j.results?.find(r => Number(r.id) === id)?.values ?? []).filter(v => Number.isFinite(v.val)).map(v => ({ year: v.year, val: v.val })).slice(-6);
-  const out = { unit, population: series(bdlVariables.population), dwellings: series(bdlVariables.dwellings), migration: series(bdlVariables.migration), buildMonths: series(bdlVariables.buildMonths) };
+  const series = (id: number) => (j.results?.find(r => Number(r.id) === id)?.values ?? []).filter(v => Number.isFinite(v.val)).map(v => ({ year: v.year, val: v.val }));
+  // A decade of residents for the population trend; the other series feed a 6-year table.
+  const out = { unit, population: series(bdlVariables.population).slice(-11), dwellings: series(bdlVariables.dwellings).slice(-6), migration: series(bdlVariables.migration).slice(-6), buildMonths: series(bdlVariables.buildMonths).slice(-6) };
+  for (const k of ['investment', 'businesses', 'newBusinesses', 'closedBusinesses'] as const) { const xs = series(bdlVariables[k]).slice(-11); if (xs.length) (out as NonNullable<SiteInsights['stats']>)[k] = xs; }
   if (!out.population.length) throw new Error('No GUS data');
   return out;
 }

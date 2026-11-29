@@ -129,6 +129,10 @@ test('PVGIS, GIOŚ and GUS answers are read as given and refuse empty answers',a
   const bdl=readBdl({results:[{id:'72305',values:[{year:'2024',val:22510},{year:'2025',val:22680}]},{id:'747069',values:[{year:'2025',val:36.7}]}]},'Błonie');
   assert.deepEqual(bdl,{unit:'Błonie',population:[{year:'2024',val:22510},{year:'2025',val:22680}],dwellings:[],migration:[],buildMonths:[{year:'2025',val:36.7}]});
   assert.throws(()=>readBdl({results:[]},'X'));
+  const long=readBdl({results:[{id:'72305',values:Array.from({length:14},(_,i)=>({year:String(2012+i),val:20000+i}))},{id:'748601',values:Array.from({length:14},(_,i)=>({year:String(2012+i),val:i}))}]},'X');
+  assert.equal(long.population.length,11);assert.equal(long.population[0].year,'2015');assert.equal(long.dwellings.length,6);
+  const econ=readBdl({results:[{id:'72305',values:[{year:'2025',val:1}]},{id:'60530',values:[{year:'2024',val:1534},{year:'2025',val:1583}]},{id:'1725023',values:[{year:'2025',val:1152.88}]}]},'X');
+  assert.deepEqual(econ.businesses,[{year:'2024',val:1534},{year:'2025',val:1583}]);assert.deepEqual(econ.investment,[{year:'2025',val:1152.88}]);assert.equal(econ.newBusinesses,undefined);
 });
 test('OpenStreetMap gives the road number and the nearest everyday places',()=>{
   const ring:[number,number][]=[[500000,500000],[500020,500000],[500020,500020],[500000,500020]];
@@ -165,4 +169,13 @@ test('nearby features carry the compass direction from the parcel; the report sa
   assert.match(html,/Przedszkole<\/td><td>brak danych tym razem/);
   assert.match(html,/<table class="stats"><tr><th><\/th><th class="num">2020<\/th><th class="num">2025<\/th>/);
   assert.match(html,/Ludność \+2,6% \(2020–2025\)/);
+  const {trendSummary}=await import('../public/core/report-insights.ts');
+  assert.equal(trendSummary({...c,site:undefined} as never,insightFacts({...c,site:undefined} as never)),'');
+  const inv=[2015,2016,2017,2018,2019,2020].map((y,i)=>({year:String(y),val:[100,200,300,400,500,600][i]}));
+  const rich={...c,site:{layers,networkDistances:{},ortho:{captures:[]},insights:{...insights,prices:{status:'ok' as const,radius:1500,count:9,sales:[],trend:[{year:2023,count:2,median:900},{year:2024,count:4,median:200},{year:2025,count:5,median:300}]},stats:{...insights.stats,investment:inv}}} as never};
+  const glance=trendSummary(rich,insightFacts(rich));
+  assert.match(glance,/Cena gruntu<\/small><b>300 zł\/m²<\/b><em>↑ \+50% · 2024–2025/,'a 2-sale year does not start the land trend');
+  assert.match(glance,/Mieszkańcy<\/small><b>22\s680<\/b><em>↑ \+2,6% · 2020–2025/);
+  assert.match(glance,/<b>500 zł<\/b><em>↑ \+150% · 2015–2017 → 2018–2020/,'investment compares 3-year averages');
+  assert.doesNotMatch(glance,/Cena domu/);
 });
