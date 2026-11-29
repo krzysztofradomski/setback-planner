@@ -25,7 +25,7 @@ export interface SiteInsights {
   /** GUS Bank Danych Lokalnych: the commune's yearly figures. */
   stats?: { unit: string; population: Stat[]; dwellings: Stat[]; migration: Stat[]; buildMonths: Stat[]; investment?: Stat[]; businesses?: Stat[]; newBusinesses?: Stat[]; closedBusinesses?: Stat[] };
   drives: (Near & { km: number; minutes: number })[];
-  prices: { status: 'ok' | 'none' | 'error'; radius: number; count: number; median?: number; q1?: number; q3?: number; estimate?: number; buildingOnly?: boolean; sales: Sale[]; trend?: YearMedian[] };
+  prices: { status: 'ok' | 'none' | 'error'; radius: number; count: number; median?: number; q1?: number; q3?: number; estimate?: number; buildingOnly?: boolean; sales: Sale[]; trend?: YearMedian[]; basis?: 'year' | 'recent' };
   /** General plan of the commune (POG): the zone at the parcel with its limits; adopted plans first, else the draft. */
   pog?: { status: 'found' | 'none' | 'error'; adopted?: boolean; zones: PogZone[] };
   /** PIG-PIB maps at the parcel: engineering-geology conditions (1:300 000), geological unit (1:50 000), main groundwater reservoir. */
@@ -259,12 +259,33 @@ export function readIdentify(json: string): Map<number, Record<string, string>[]
   return out;
 }
 
-/** Median price of comparable sales (housing land when at least three are known) and the parcel's value at that price. */
-export function priceSummary(sales: Sale[], area: number, radius: number): SiteInsights['prices'] {
+/** Sources that failed this time, as [English, Polish] labels: the report offers to fetch them again and the worker
+ *  does not cache an answer with gaps. */
+export function missingInsights(i: SiteInsights): [string, string][] {
+  const out: [string, string][] = [];
+  if (i.osm.status === 'error' || i.osm.source !== 'overpass') out.push(['OpenStreetMap: schools, kindergartens, shops, roads, power lines', 'OpenStreetMap: szkoły, przedszkola, sklepy, drogi, linie energetyczne']);
+  if (i.prices.status === 'error') out.push(['land prices (RCN)', 'ceny gruntów (RCN)']);
+  if (!i.homes || i.homes.houses.status === 'error' || i.homes.flats.status === 'error') out.push(['house and flat prices (RCN)', 'ceny domów i mieszkań (RCN)']);
+  if (i.listings.status === 'error') out.push(['listings (Otodom, OLX)', 'ogłoszenia (Otodom, OLX)']);
+  if (!i.solar) out.push(['solar energy (PVGIS)', 'energia słoneczna (PVGIS)']);
+  if (!i.air) out.push(['air quality (GIOŚ)', 'jakość powietrza (GIOŚ)']);
+  if (!i.stats) out.push(['commune statistics (GUS)', 'statystyki gminy (GUS)']);
+  if (i.pog?.status === 'error') out.push(['general plan (POG)', 'plan ogólny (POG)']);
+  if (i.geology?.status === 'error' || i.motion?.status === 'error') out.push(['geology and ground motion (PIG-PIB, EGMS)', 'geologia i ruch terenu (PIG-PIB, EGMS)']);
+  if (i.asbestos?.status === 'error') out.push(['asbestos database', 'baza azbestowa']);
+  if (i.forestStand?.status === 'error') out.push(['State Forests database', 'Bank Danych o Lasach']);
+  return out;
+}
+
+/** Median price of comparable sales (housing land when at least three are known) and the parcel's value at that price.
+ *  The value rests on recent deals only: this year's sales when there are at least three, else the 10 latest. The yearly
+ *  trend still uses every sale of the last 4 years. */
+export function priceSummary(sales: Sale[], area: number, radius: number, now = Date.now()): SiteInsights['prices'] {
   const building = sales.filter(s => /mieszkan|zabud/i.test(`${s.purpose} ${s.use}`)), use = building.length >= 3 ? building : sales;
   if (!use.length) return { status: 'none', radius, count: 0, sales: [] };
-  const per = use.map(s => s.perM2), med = median(per);
-  return { status: 'ok', radius, count: use.length, median: Math.round(med), q1: Math.round(quantile(per, .25)), q3: Math.round(quantile(per, .75)), estimate: Math.round(med * area / 1000) * 1000, buildingOnly: use === building, sales: use.slice(0, 12), trend: yearTrend(use, s => s.perM2) };
+  const newest = [...use].sort((a, b) => b.date.localeCompare(a.date)), thisYear = newest.filter(s => s.date.startsWith(String(new Date(now).getFullYear())));
+  const basis = thisYear.length >= 3 ? thisYear : newest.slice(0, 10), per = basis.map(s => s.perM2), med = median(per);
+  return { status: 'ok', radius, count: basis.length, median: Math.round(med), q1: Math.round(quantile(per, .25)), q3: Math.round(quantile(per, .75)), estimate: Math.round(med * area / 1000) * 1000, buildingOnly: use === building, sales: newest.slice(0, 12), trend: yearTrend(use, s => s.perM2), basis: basis === thisYear ? 'year' : 'recent' };
 }
 
 /** Plot listings in an Otodom search page (__NEXT_DATA__). */

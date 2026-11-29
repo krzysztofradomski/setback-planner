@@ -1,5 +1,5 @@
 import{test}from'node:test';import assert from'node:assert/strict';
-import{tileElements,readRcn,priceSummary,readRcnHomes,homeSummary,yearTrend,readPog,readIdentify,readOsm,readOtodom,readOlx,distanceToParcel,pointsToParcel,parseInsightsQuery,slug}from'../public/core/site-insights.ts';
+import{tileElements,readRcn,priceSummary,readRcnHomes,homeSummary,yearTrend,readPog,readIdentify,missingInsights,readOsm,readOtodom,readOlx,distanceToParcel,pointsToParcel,parseInsightsQuery,slug}from'../public/core/site-insights.ts';
 import{soilClasses}from'../public/core/report-insights.ts';
 import{geographicPoint as geo}from'../public/core/geospatial.ts';
 import{projectReport}from'../public/core/reports.ts';
@@ -18,6 +18,13 @@ test('RCN keeps one recent unbuilt-land sale per transaction and prices the parc
   const p=priceSummary(sales,1500,1500);
   assert.equal(p.median,250);assert.equal(p.estimate,375000);assert.equal(p.buildingOnly,true);
   assert.equal(priceSummary([],1500,1500).status,'none');
+  // This year's sales decide the value once there are three of them; otherwise the 10 latest do.
+  const sale=(date:string,perM2:number)=>({date,price:perM2*1000,area:1000,perM2,purpose:'terenZabudowyMieszkaniowej'});
+  const many=[...Array.from({length:12},(_,i)=>sale(`2024-0${1+i%9}-01`,100)),sale('2026-02-01',300),sale('2026-03-01',310),sale('2026-04-01',320)];
+  const yr=priceSummary(many,1000,1500,Date.parse('2026-11-23'));
+  assert.deepEqual([yr.basis,yr.count,yr.median],['year',3,310]);assert.equal(yr.trend!.length,2);
+  const rec=priceSummary(many.slice(0,13),1000,1500,Date.parse('2026-11-23'));
+  assert.deepEqual([rec.basis,rec.count,rec.median],['recent',10,100]);
 });
 
 test('RCN house and flat sales: one per free-market transaction, flats per m² of all their dwellings, yearly medians oldest first',()=>{
@@ -45,6 +52,14 @@ test('general plan zones, PIG identify answers and protection zones are read',()
   const at=(e:number,n:number)=>{const[lon,lat]=geographicPoint([e,n]);return{lat,lon};};
   const osm=readOsm([{type:'way',tags:{landuse:'cemetery',name:'Parafialny'},geometry:[at(608400,467000),at(608440,467000),at(608440,467040)]},{type:'node',tags:{power:'generator','generator:source':'wind'},...at(609000,466920)},{type:'way',tags:{landuse:'cemetery'},geometry:[at(608400,467300),at(608440,467300)]}],ring);
   assert.deepEqual(osm.zones!.map(z=>[z.kind,z.name,Math.round(z.distance/10)*10]),[['cmentarz','Parafialny',60],['turbina wiatrowa',undefined,560]]);
+});
+
+test('failed sources are listed for the retry button and keep the answer out of the cache',()=>{
+  const ok={status:'ok' as const},base={retrievedAt:'',osm:{status:'ok' as const,source:'overpass' as const,powerLines:[],nuisance:[]},drives:[],prices:{...ok,radius:1500,count:1,sales:[]},listings:{...ok,searched:[],items:[]},homes:{houses:{...ok,count:1,trend:[],sales:[]},flats:{...ok,count:1,trend:[],sales:[]}},
+    solar:{kwhPerKwp:1,angle:1,azimuth:0,database:'',years:''},air:{station:'',distance:1,index:'',at:''},stats:{unit:'',population:[],dwellings:[],migration:[],buildMonths:[]},pog:{status:'none' as const,zones:[]},geology:{status:'found' as const},motion:{status:'found' as const},asbestos:{status:'none' as const,count:0,onParcel:false},forestStand:{status:'none' as const}};
+  assert.deepEqual(missingInsights(base),[]);
+  const broken=missingInsights({...base,osm:{...base.osm,source:'tiles'},air:undefined,asbestos:{status:'error',count:0,onParcel:false}});
+  assert.deepEqual(broken.map(x=>x[1]),['OpenStreetMap: szkoły, przedszkola, sklepy, drogi, linie energetyczne','jakość powietrza (GIOŚ)','baza azbestowa']);
 });
 
 test('OpenStreetMap features are measured to the parcel and classified',()=>{

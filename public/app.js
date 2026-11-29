@@ -1320,7 +1320,7 @@ import { track, record, setSource } from './core/funnel.ts';
     const stage=i=>{progress.querySelector('ol').innerHTML=stages.map((n,j)=>`<li class="${j<i?'done':j===i?'now':'later'}">${esc(n)}</li>`).join('');};
     let skip,closed=false;const skipped=new Promise(r=>{skip=r;});
     progress.querySelector('b').textContent=bi('Preparing the full report…','Przygotowuję pełny raport…');now.textContent=bi('Show the report now','Pokaż raport teraz');now.hidden=true;now.onclick=()=>skip();
-    progress.hidden=false;frame.hidden=true;$('#report-print').disabled=true;stage(0);dialog.addEventListener('close',()=>{closed=true;skip();},{once:true});dialog.showModal();
+    progress.hidden=false;frame.hidden=true;$('#report-print').disabled=true;$('#report-retry').hidden=true;$('#report-missing').textContent='';stage(0);dialog.addEventListener('close',()=>{closed=true;skip();},{once:true});dialog.showModal();
     try{
       const {projectReport}=await import('./core/reports.ts'),previous=view3d?'3d':mapActive?'map':'2d';
       let shots=[],scene=reportScene();
@@ -1337,8 +1337,22 @@ import { track, record, setSource } from './core/funnel.ts';
       await Promise.race([siteJob,wait(25000),skipped]);if(closed)return;stage(3);
       if(siteData?.insights?.osm?.status==='error')insightsJob=readInsights(siteData,siteKey);await Promise.race([insightsJob,wait(60000),skipped]);
       if(closed)return;
-      frame.srcdoc=projectReport(scene,lang,new Date().toISOString(),{screenshots:shots,neighbours:lastContext?.buildings.length?lastContext.buildings:undefined,exteriorFor,site:siteData??undefined});
-      progress.hidden=true;frame.hidden=false;$('#report-print').disabled=false;
+      // Public services often fail once and answer the second time: list what is missing and offer to fetch it again.
+      const {missingInsights}=await import('./core/site-insights.ts'),retry=$('#report-retry');
+      const show=()=>{
+        frame.srcdoc=projectReport(scene,lang,new Date().toISOString(),{screenshots:shots,neighbours:lastContext?.buildings.length?lastContext.buildings:undefined,exteriorFor,site:siteData??undefined});
+        progress.hidden=true;frame.hidden=false;$('#report-print').disabled=false;
+        const missing=[...(siteState==='error'?[bi('official registry data','dane z rejestrów publicznych')]:[]),...(siteData?.insights?missingInsights(siteData.insights).map(([en,pl])=>bi(en,pl)):siteData?[bi('area analysis','analiza okolicy')]:[])];
+        retry.hidden=!missing.length;retry.disabled=false;retry.textContent=bi(`Fetch missing data again (${missing.length})`,`Pobierz brakujące dane ponownie (${missing.length})`);
+        $('#report-missing').textContent=missing.length?bi('Missing this time: ','Tym razem brak: ')+missing.join('; '):'';
+      };
+      show();
+      retry.onclick=async()=>{
+        retry.disabled=true;progress.hidden=false;frame.hidden=true;now.hidden=true;$('#report-print').disabled=true;progress.querySelector('b').textContent=bi('Fetching the missing data…','Pobieram brakujące dane…');
+        if(siteState==='error'){stage(2);siteKey='';syncSiteData();await Promise.race([siteJob,wait(30000)]);}
+        stage(3);if(siteData)insightsJob=readInsights(siteData,siteKey);await Promise.race([insightsJob,wait(60000)]);
+        if(dialog.open)show();
+      };
     }catch{if(dialog.open)dialog.close();toast(t('notAPlan'));}
     finally{button.disabled=false;}
   };

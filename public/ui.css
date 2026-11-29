@@ -1696,6 +1696,13 @@ body {
 .journey-status:empty {
   display: none;
 }
+.journey-retry {
+  margin-left: 6px;
+  padding: 3px 10px;
+  border-radius: 8px;
+  font-weight: 600;
+  cursor: pointer;
+}
 .journey-status.error {
   color: var(--warn);
   background: var(--warn-soft);

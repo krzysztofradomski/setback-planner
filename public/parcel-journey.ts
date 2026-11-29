@@ -54,8 +54,9 @@ const words = {
     results: "Choose the right location",
     empty:
       "No matching locations. Add a town and street, or choose directly on the map.",
+    retry: "Try again",
     failed:
-      "The public search service did not return a result. Try again or choose on the map. Your project is unchanged.",
+      "The public search service did not return a result; you can also choose the parcel on the map. Your project is unchanged.",
     shortId:
       "A local parcel number is not unique. Enter its full identifier, or search the town and select the parcel on the map.",
     confirm: "Is this the right parcel?",
@@ -124,8 +125,9 @@ const words = {
     results: "Wybierz właściwą lokalizację",
     empty:
       "Nie znaleziono lokalizacji. Dopisz miejscowość i ulicę lub wybierz działkę na mapie.",
+    retry: "Spróbuj ponownie",
     failed:
-      "Usługa publiczna nie zwróciła wyniku. Spróbuj ponownie lub wybierz na mapie. Twój projekt pozostał bez zmian.",
+      "Usługa publiczna nie zwróciła wyniku; możesz też wybrać działkę na mapie. Twój projekt pozostał bez zmian.",
     shortId:
       "Lokalny numer działki nie jest unikalny. Wpisz pełny identyfikator lub wyszukaj miejscowość i wybierz działkę na mapie.",
     confirm: "Czy to właściwa działka?",
@@ -264,9 +266,18 @@ export function mountParcelJourney(o: Options) {
     o.activate("project");
     o.reviewLayout(); // activate() already scrolled the rail to the top, where the review sits
   }
-  function status(message: string, error = false) {
+  /** `retry` adds a button that repeats the failed lookup: public services often fail once and answer the second time. */
+  function status(message: string, error = false, retry?: () => void) {
     const e = root.querySelector<HTMLElement>(".journey-status")!;
     e.textContent = message;
+    if (retry) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "journey-retry";
+      b.textContent = w().retry;
+      b.onclick = () => retry();
+      e.append(" ", b);
+    }
     e.classList.toggle("error", error);
     e.setAttribute("role", error ? "alert" : "status");
   }
@@ -395,7 +406,7 @@ export function mountParcelJourney(o: Options) {
         }
       }
     } catch {
-      if (ticket === revision) status(w().failed, true);
+      if (ticket === revision) status(w().failed, true, () => void search());
     } finally {
       if (ticket === revision) setBusy(false);
     }
@@ -425,7 +436,7 @@ export function mountParcelJourney(o: Options) {
       status(exact ? w().addressHint : point ? w().placeHint : w().pickHint);
       if (exact) void previewAt(point.longitude, point.latitude);
     } catch {
-      status(w().failed, true);
+      status(w().failed, true, () => void chooseMap(point, method));
       if (ticket === revision) setBusy(false);
     }
   }
@@ -534,7 +545,7 @@ export function mountParcelJourney(o: Options) {
       const parcel = await o.lookupAt(longitude, latitude);
       await preview(parcel, ticket);
     } catch {
-      if (ticket === revision) status(w().failed, true);
+      if (ticket === revision) status(w().failed, true, () => void previewAt(longitude, latitude));
     } finally {
       if (ticket === revision) setBusy(false);
     }
@@ -586,7 +597,7 @@ export function mountParcelJourney(o: Options) {
       b.textContent = l[id] + " ↗";
       b.onclick = () => {
         leaveIntro();
-        void o.showTopic(id).catch(() => status(w().failed, true));
+        void o.showTopic(id).catch(() => status(w().failed, true, () => b.click()));
       };
       topics.append(b);
     }

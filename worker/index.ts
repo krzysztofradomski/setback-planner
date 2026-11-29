@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { fetchSiteData, parseSiteQuery } from '../public/core/site-data.ts';
-import { fetchSiteInsights, parseInsightsQuery } from '../public/core/site-insights.ts';
+import { fetchSiteInsights, missingInsights, parseInsightsQuery } from '../public/core/site-insights.ts';
 import type { Env, User } from './types.ts';
 import { parsePreview, rasterPreview, encodePng, previewMeta, DEFAULT_PREVIEW } from '../public/core/preview.ts';
 import { funnelSteps, funnelSource, eventRequestSchema } from '../public/core/funnel.ts';
@@ -33,14 +33,14 @@ async function siteInsights(req: Request, env: Env): Promise<Response> {
     try { input = parseInsightsQuery(body); }
     catch { fail(400, 'Invalid parcel'); }
     const round = (p: number[]) => p.map(v => Math.round(v)).join(',');
-    const key = new Request('https://site.cache/insights/v6?k=' + await digest(round(input!.point) + '|' + Math.round(input!.area) + '|' + input!.ring.map(round).join(';')));
+    const key = new Request('https://site.cache/insights/v7?k=' + await digest(round(input!.point) + '|' + Math.round(input!.area) + '|' + input!.ring.map(round).join(';')));
     const cache = (caches as unknown as { default: Cache }).default, hit = await cache.match(key);
     if (hit)
         return hit;
     await rate(env, 'insights:' + req.headers.get('CF-Connecting-IP'), 30, 3600000);
-    const data = await fetchSiteInsights(input!), complete = data.osm.source === 'overpass';
+    const data = await fetchSiteInsights(input!), complete = !missingInsights(data).length;
     const res = new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json', 'Cache-Control': complete ? 'public, max-age=43200' : 'no-store', 'X-Content-Type-Options': 'nosniff' } });
-    // ponytail: an Overpass outage is not cached, so the next report retries it
+    // An answer with any failed source is not cached, so the next report (or the report's retry button) asks again.
     if (complete)
         await cache.put(key, res.clone());
     return res;
