@@ -50,7 +50,7 @@ export interface School { name: string; kind: string; distance: number; place?: 
 /** Asking prices of current listings: medians over ads with a price (per m² where the ad gives an area). */
 export interface AskingSummary { status: 'ok' | 'none' | 'error'; count: number; medianPrice?: number; medianPerM2?: number; items: Listing[] }
 export interface PogZone { layer: string; title: string; fields: Record<string, string> }
-export interface HomeSummary { status: 'ok' | 'none' | 'error'; count: number; median?: number; q1?: number; q3?: number; trend: YearMedian[]; sales: HomeSale[] }
+export interface HomeSummary { status: 'ok' | 'none' | 'error'; count: number; median?: number; q1?: number; q3?: number; trend: YearMedian[]; sales: HomeSale[]; basis?: 'year' | 'recent' }
 
 const segDist = (p: P, a: P, b: P) => { const dx = b[0] - a[0], dy = b[1] - a[1], t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy || 1))); return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy); };
 export const insideRing = (p: P, ring: P[]) => { let c = false; for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) { const [xi, yi] = ring[i], [xj, yj] = ring[j]; if ((yi > p[1]) !== (yj > p[1]) && p[0] < (xj - xi) * (p[1] - yi) / (yj - yi) + xi) c = !c; } return c; };
@@ -242,11 +242,19 @@ export function readRcnHomes(xml: string, kind: 'houses' | 'flats', now = Date.n
   }
   return out.sort((a, b) => b.date.localeCompare(a.date));
 }
-/** Flats are summarised per m², houses by their whole price (the register rarely gives a house's floor area). */
-export function homeSummary(sales: HomeSale[], kind: 'houses' | 'flats'): HomeSummary {
-  const value = (s: HomeSale) => kind === 'flats' ? s.perM2 : s.price, vs = sales.map(value).filter((v): v is number => v !== undefined);
-  if (!vs.length) return { status: 'none', count: 0, trend: [], sales: [] };
-  return { status: 'ok', count: vs.length, median: Math.round(median(vs)), q1: Math.round(quantile(vs, .25)), q3: Math.round(quantile(vs, .75)), trend: yearTrend(sales, value), sales: sales.slice(0, 8) };
+/** The sales that set today's price, for land, houses and flats alike: this year's when there are at least three, else
+ *  the 10 latest. `newest` is sorted newest first. */
+function recentSales<T extends { date: string }>(newest: T[], now: number): { sales: T[]; basis: 'year' | 'recent' } {
+  const thisYear = newest.filter(s => s.date.startsWith(String(new Date(now).getFullYear())));
+  return thisYear.length >= 3 ? { sales: thisYear, basis: 'year' } : { sales: newest.slice(0, 10), basis: 'recent' };
+}
+/** Flats are summarised per m², houses by their whole price (the register rarely gives a house's floor area). The median
+ *  rests on recent sales (see recentSales); the yearly trend uses every sale. */
+export function homeSummary(sales: HomeSale[], kind: 'houses' | 'flats', now = Date.now()): HomeSummary {
+  const value = (s: HomeSale) => kind === 'flats' ? s.perM2 : s.price, valued = sales.filter(s => value(s) !== undefined);
+  if (!valued.length) return { status: 'none', count: 0, trend: [], sales: [] };
+  const { sales: basis, basis: kindOf } = recentSales(valued, now), vs = basis.map(s => value(s)!);
+  return { status: 'ok', count: vs.length, median: Math.round(median(vs)), q1: Math.round(quantile(vs, .25)), q3: Math.round(quantile(vs, .75)), trend: yearTrend(sales, value), sales: sales.slice(0, 8), basis: kindOf };
 }
 
 /** General plan zones from the GUGiK POG feature-info HTML: one accordion per layer, label/value pairs in list items. */
@@ -318,9 +326,8 @@ export function missingInsights(i: SiteInsights, osm = true): [string, string][]
 export function priceSummary(sales: Sale[], area: number, radius: number, now = Date.now()): SiteInsights['prices'] {
   const building = sales.filter(s => /mieszkan|zabud/i.test(`${s.purpose} ${s.use}`)), use = building.length >= 3 ? building : sales;
   if (!use.length) return { status: 'none', radius, count: 0, sales: [] };
-  const newest = [...use].sort((a, b) => b.date.localeCompare(a.date)), thisYear = newest.filter(s => s.date.startsWith(String(new Date(now).getFullYear())));
-  const basis = thisYear.length >= 3 ? thisYear : newest.slice(0, 10), per = basis.map(s => s.perM2), med = median(per);
-  return { status: 'ok', radius, count: basis.length, median: Math.round(med), q1: Math.round(quantile(per, .25)), q3: Math.round(quantile(per, .75)), estimate: Math.round(med * area / 1000) * 1000, buildingOnly: use === building, sales: newest.slice(0, 12), trend: yearTrend(use, s => s.perM2), basis: basis === thisYear ? 'year' : 'recent' };
+  const newest = [...use].sort((a, b) => b.date.localeCompare(a.date)), recent = recentSales(newest, now), per = recent.sales.map(s => s.perM2), med = median(per);
+  return { status: 'ok', radius, count: recent.sales.length, median: Math.round(med), q1: Math.round(quantile(per, .25)), q3: Math.round(quantile(per, .75)), estimate: Math.round(med * area / 1000) * 1000, buildingOnly: use === building, sales: newest.slice(0, 12), trend: yearTrend(use, s => s.perM2), basis: recent.basis };
 }
 
 /** Plot listings in an Otodom search page (__NEXT_DATA__). */

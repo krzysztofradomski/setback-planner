@@ -36,7 +36,10 @@ test('RCN house and flat sales: one per free-market transaction, flats per m² o
   assert.equal(summary.median,9000);assert.deepEqual(summary.trend,[{year:2024,count:1,median:8000},{year:2025,count:1,median:10000}]);
   const house=(id:string,price:number,date:string,kind='mieszkalny')=>`<wfs:member><ms:budynki><ms:TRAN_OZNACZENIE_TRANS>${id}</ms:TRAN_OZNACZENIE_TRANS><ms:TRAN_RODZAJ_TRANS>wolnyRynek</ms:TRAN_RODZAJ_TRANS><ms:TRAN_CENA_BRUTTO>${price}</ms:TRAN_CENA_BRUTTO><ms:DOK_DATA gml:id="x"><gml:timePosition>${date}</gml:timePosition></ms:DOK_DATA><ms:NIER_RODZAJ>nieruchomoscGruntowaZabudowana</ms:NIER_RODZAJ><ms:BUD_RODZAJ>${kind}</ms:BUD_RODZAJ><ms:BUD_POW_UZYT></ms:BUD_POW_UZYT></ms:budynki></wfs:member>`;
   const houses=homeSummary(readRcnHomes(house('h1',700000,'2024-02-01')+house('h2',900000,'2025-02-01')+house('barn',90000,'2025-02-01','gospodarczy'),'houses',now),'houses');
-  assert.equal(houses.count,2);assert.equal(houses.median,800000);assert.equal(houses.sales[0].perM2,undefined);
+  assert.equal(houses.count,2);assert.equal(houses.median,800000);assert.equal(houses.sales[0].perM2,undefined);assert.equal(houses.basis,'recent');
+  // Three sales this year set today's price on their own; the trend keeps every year.
+  const fresh=homeSummary(readRcnHomes(house('o',400000,'2024-02-01')+house('n1',900000,'2026-02-01')+house('n2',1000000,'2026-03-01')+house('n3',1100000,'2026-04-01'),'houses',now),'houses',now);
+  assert.equal(fresh.basis,'year');assert.equal(fresh.count,3);assert.equal(fresh.median,1000000);assert.equal(fresh.trend.length,2);
   assert.deepEqual(yearTrend([{date:'2025-01-01',v:3},{date:'2024-01-01',v:1},{date:'2025-06-01',v:5}],x=>x.v),[{year:2024,count:1,median:1},{year:2025,count:2,median:4}]);
 });
 
@@ -230,9 +233,10 @@ test('nearby features carry the compass direction from the parcel; the report sa
   const {trendSummary}=await import('../public/core/report-insights.ts');
   assert.equal(trendSummary({...c,site:undefined} as never,insightFacts({...c,site:undefined} as never)),'');
   const inv=[2015,2016,2017,2018,2019,2020].map((y,i)=>({year:String(y),val:[100,200,300,400,500,600][i]}));
-  const rich={...c,site:{layers,networkDistances:{},ortho:{captures:[]},insights:{...insights,prices:{status:'ok' as const,radius:1500,count:9,sales:[],trend:[{year:2023,count:2,median:900},{year:2024,count:4,median:200},{year:2025,count:5,median:300}]},stats:{...insights.stats,investment:inv}}} as never};
+  const rich={...c,site:{layers,networkDistances:{},ortho:{captures:[]},insights:{...insights,prices:{status:'ok' as const,radius:1500,count:5,median:310,q1:250,q3:400,estimate:296000,basis:'year' as const,sales:[],trend:[{year:2023,count:2,median:900},{year:2024,count:4,median:200},{year:2025,count:5,median:300}]},stats:{...insights.stats,investment:inv}}} as never};
   const glance=trendSummary(rich,insightFacts(rich));
-  assert.match(glance,/Cena gruntu<\/small><b>300 zł\/m²<\/b><em>↑ \+50% · 2024–2025/,'a 2-sale year does not start the land trend');
+  assert.match(glance,/Cena gruntu<\/small><b>310 zł\/m²<\/b><em>↑ \+50% · 2024–2025/,'the tile shows the section\'s price; a 2-sale year does not start the trend');
+  assert.match(insightSections(rich,insightFacts(rich)),/Cena dziś \(akty notarialne\)<\/small><b>310 zł\/m²<\/b><em>mediana · 5 transakcji z bieżącego roku/,'the card shows the same price as the tile');
   assert.match(glance,/Mieszkańcy<\/small><b>22\s680<\/b><em>↑ \+2,6% · 2020–2025/);
   assert.match(glance,/<b>500 zł<\/b><em>↑ \+150% · 2015–2017 → 2018–2020/,'investment compares 3-year averages');
   assert.doesNotMatch(glance,/Cena domu/);
@@ -253,7 +257,8 @@ test('nearby features carry the compass direction from the parcel; the report sa
   const withAds={...risky,site:{...(risky as {site:object}).site,insights:{...(risky as {site:{insights:object}}).site.insights,homes:{houses:{status:'ok' as const,count:5,median:800000,q1:700000,q3:900000,trend:[],sales:[]},flats:{status:'none' as const,count:0,trend:[],sales:[]}},
     homeListings:{houses:{status:'ok' as const,count:2,medianPrice:1000000,medianPerM2:6000,items:[{source:'OLX' as const,title:'Dom 150 m²',url:'https://www.olx.pl/d/oferta/x.html',price:900000,area:150,perM2:6000,place:'Błonie',distance:1200}]},flats:{status:'error' as const,count:0,items:[]}}}}} as never;
   const ads=insightSections(withAds,insightFacts(withAds));
-  assert.match(ads,/Ceny domów w okolicy[\s\S]*Ceny ofertowe teraz \(Otodom, OLX\)[\s\S]*Mediana ceny ofertowej<\/small><b>1\s000\s000 zł[\s\S]*Oferty a mediana z aktów<\/small><b>\+25%/);
+  assert.match(ads,/Ceny w okolicy[\s\S]*id="t-houses">Domy<\/h3><section class="cards"><div class="card"><small>Cena dziś \(akty notarialne\)<\/small><b>800\s000 zł[\s\S]*Cena ofertowa \(ogłoszenia\)<\/small><b>1\s000\s000 zł<\/b><em>mediana · 2 ogłoszeń · \+25% wobec aktów/);
+  assert.doesNotMatch(ads,/Weryfikacja rynkowa/,'plot listings sit with the plot prices');
   assert.match(ads,/<a href="https:\/\/www\.olx\.pl\/d\/oferta\/x\.html">Dom 150 m²<\/a><br><small>OLX · Błonie · 1\s?200 m/);
-  assert.match(ads,/Ceny mieszkań w okolicy<\/h2><p>Brak transakcji mieszkaniami[\s\S]*Portale ogłoszeniowe nie odpowiedziały/);
+  assert.match(ads,/id="t-flats">Mieszkania<\/h3><p>Brak transakcji mieszkaniami w rejestrze cen w okolicy\. Portale ogłoszeniowe nie odpowiedziały\.<\/p>/);
 });

@@ -35,7 +35,7 @@ async function siteInsights(req: Request, env: Env, url: URL): Promise<Response>
     catch { fail(400, 'Invalid parcel'); }
     const round = (p: number[]) => p.map(v => Math.round(v)).join(',');
     // Bump together with SITE_CACHE in public/app.js when the answer's shape changes.
-    const key = new Request(`https://site.cache/insights/v10${osm ? '-osm' : ''}?k=` + await digest(round(input!.point) + '|' + Math.round(input!.area) + '|' + input!.ring.map(round).join(';')));
+    const key = new Request(`https://site.cache/insights/v11${osm ? '-osm' : ''}?k=` + await digest(round(input!.point) + '|' + Math.round(input!.area) + '|' + input!.ring.map(round).join(';')));
     const cache = (caches as unknown as { default: Cache }).default, hit = await cache.match(key);
     if (hit)
         return hit;

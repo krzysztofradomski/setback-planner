@@ -459,7 +459,7 @@ import { track, record, setSource } from './core/funnel.ts';
   /** Roads, transit, prices and listings from the worker (OpenStreetMap, OSRM, RCN, Otodom, OLX). */
   // Raw registry and area answers stay in localStorage for a day, keyed by the parcel frame; the oldest go first when it is full.
   // Bump with the worker's insights cache key (worker/index.ts) whenever the answer's shape changes, so old answers are not reused.
-  const SITE_CACHE='site-cache-v10',DAY_MS=864e5;
+  const SITE_CACHE='site-cache-v11',DAY_MS=864e5;
   try{for(const k of Object.keys(localStorage))if(k.startsWith('site-cache-')&&k!==SITE_CACHE)localStorage.removeItem(k);}catch{/* storage off */}
   const cacheAll=()=>{try{const all=JSON.parse(localStorage.getItem(SITE_CACHE)||'{}');for(const k of Object.keys(all))if(!(Date.now()-all[k].at<DAY_MS))delete all[k];return all;}catch{return {};}};
   const cacheGet=(kind,key)=>cacheAll()[kind+'|'+key]?.data??null;
