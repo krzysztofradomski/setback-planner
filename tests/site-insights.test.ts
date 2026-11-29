@@ -11,9 +11,9 @@ const member=(id:string,price:number,ha:number,date:string,kind='nieruchomoscGru
 
 test('RCN keeps one recent unbuilt-land sale per transaction and prices the parcel at the median',()=>{
   const now=Date.parse('2026-11-23');
-  const xml=member('a',300000,0.12,'2025-05-01')+member('a',300000,0.12,'2025-05-01')+member('b',400000,0.16,'2026-01-10')+member('c',260000,0.1,'2024-03-02')+member('old',1,0.1,'2018-01-01')+member('built',900000,0.1,'2025-01-01','nieruchomoscGruntowaZabudowana');
+  const xml=member('a',300000,0.12,'2025-05-01')+member('a',300000,0.12,'2025-05-01')+member('b',400000,0.16,'2026-01-10')+member('c',260000,0.1,'2024-03-02')+member('m2',300000,1200,'2025-06-01')/* live Masovian answers give m², not ha */+member('old',1,0.1,'2018-01-01')+member('built',900000,0.1,'2025-01-01','nieruchomoscGruntowaZabudowana');
   const sales=readRcn(xml,now);
-  assert.deepEqual(sales.map(s=>s.perM2),[250,250,260]);
+  assert.deepEqual(sales.map(s=>s.perM2),[250,250,250,260]);assert.equal(sales[1].area,1200);
   assert.equal(sales[0].place,'Makówka');
   const p=priceSummary(sales,1500,1500);
   assert.equal(p.median,250);assert.equal(p.estimate,375000);assert.equal(p.buildingOnly,true);

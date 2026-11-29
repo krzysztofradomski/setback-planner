@@ -170,7 +170,9 @@ export function readRcn(xml: string, now = Date.now()): Sale[] {
   for (const m of xml.matchAll(/<wfs:member>([\s\S]*?)<\/wfs:member>/g)) {
     const f = (k: string) => m[1].match(new RegExp(`<ms:${k}[^>]*>([\\s\\S]*?)</ms:${k}>`))?.[1].replace(/<[^>]+>/g, '').trim() ?? '';
     if (f('NIER_RODZAJ') !== 'nieruchomoscGruntowaNiezabudowana' || f('TRAN_RODZAJ_TRANS') !== 'wolnyRynek') continue;
-    const price = Number(f('TRAN_CENA_BRUTTO')), area = Number(f('NIER_POW_GRUNTU')) * 10000, date = f('DOK_DATA').slice(0, 10);
+    const price = Number(f('TRAN_CENA_BRUTTO')), raw = Number(f('NIER_POW_GRUNTU')),
+      // Counties differ: some give hectares, others (e.g. Masovia) m². Below 100 can only be hectares for a building plot.
+      area = raw < 100 ? raw * 10000 : raw, date = f('DOK_DATA').slice(0, 10);
     if (!(price > 0 && area >= 200 && area <= 20000) || !/^\d{4}-\d{2}-\d{2}$/.test(date) || now - Date.parse(date) > 4 * 365 * 864e5) continue;
     const perM2 = price / area;
     if (perM2 < 5 || perM2 > 5000) continue;
@@ -242,7 +244,9 @@ export async function fetchSiteInsights(input: { point: P; ring: P[]; area: numb
   });
   // RCN WFS takes the EPSG:2180 box in northing,easting order.
   const radius = 1500;
-  const pricesTask = get(`https://mapy.geoportal.gov.pl/wss/service/rcn?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=ms:dzialki&COUNT=1000&BBOX=${n - radius},${e - radius},${n + radius},${e + radius},urn:ogc:def:crs:EPSG::2180`, {}, 30000)
+  // Filtered to unbuilt land on the server: a plain box fills the 1000-record cap with flats and misses most land sales.
+  const rcnFilter = `<fes:Filter xmlns:fes="http://www.opengis.net/fes/2.0" xmlns:gml="http://www.opengis.net/gml/3.2"><fes:And><fes:BBOX><fes:ValueReference>msGeometry</fes:ValueReference><gml:Envelope srsName="urn:ogc:def:crs:EPSG::2180"><gml:lowerCorner>${n - radius} ${e - radius}</gml:lowerCorner><gml:upperCorner>${n + radius} ${e + radius}</gml:upperCorner></gml:Envelope></fes:BBOX><fes:PropertyIsEqualTo><fes:ValueReference>NIER_RODZAJ</fes:ValueReference><fes:Literal>nieruchomoscGruntowaNiezabudowana</fes:Literal></fes:PropertyIsEqualTo></fes:And></fes:Filter>`;
+  const pricesTask = get(`https://mapy.geoportal.gov.pl/wss/service/rcn?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=ms:dzialki&COUNT=1000&FILTER=${encodeURIComponent(rcnFilter)}`, {}, 30000)
     .then(xml => priceSummary(readRcn(xml), area, radius));
   const listingsTask = adminTask.then(async admin => {
     if (!admin) throw new Error('No admin names');
