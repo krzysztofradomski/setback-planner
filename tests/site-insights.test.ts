@@ -228,8 +228,8 @@ test('nearby features carry the compass direction from the parcel; the report sa
   assert.match(html,/bez nazwy w OpenStreetMap, \d+ m na północ/);
   assert.match(html,/Rokitnica \(rzeka\), \d+ m na zachód/);
   assert.match(html,/Przedszkole<\/td><td>brak danych tym razem/);
-  assert.match(html,/<table class="stats"><tr><th><\/th><th class="num">2020<\/th><th class="num">2025<\/th>/);
-  assert.match(html,/Ludność \+2,6% \(2020–2025\)/);
+  assert.match(html,/<tr><td>Mieszkańcy<\/td><td class="num"><b>22\s680<\/b> <small>2025<\/small><\/td><td><svg class="spark"[^]*?<\/svg><\/td><td class="chg good"><b>↑ \+2,6%<\/b><br><small>2020–2025<\/small>/);
+  assert.doesNotMatch(html,/Saldo migracji|Czas budowy domu/,'a series with fewer than 2 years gets no row');
   const {trendSummary}=await import('../public/core/report-insights.ts');
   assert.equal(trendSummary({...c,site:undefined} as never,insightFacts({...c,site:undefined} as never)),'');
   const inv=[2015,2016,2017,2018,2019,2020].map((y,i)=>({year:String(y),val:[100,200,300,400,500,600][i]}));
@@ -240,6 +240,12 @@ test('nearby features carry the compass direction from the parcel; the report sa
   assert.match(glance,/Mieszkańcy<\/small><b>22\s680<\/b><em>↑ \+2,6% · 2020–2025/);
   assert.match(glance,/<b>500 zł<\/b><em>↑ \+150% · 2015–2017 → 2018–2020/,'investment compares 3-year averages');
   assert.doesNotMatch(glance,/Cena domu/);
+  // Yearly flows compare 3-year averages; fewer closed businesses is good news, more is not.
+  const closed=[2015,2016,2017,2018,2019,2020].map((y,i)=>({year:String(y),val:[50,50,50,80,80,80][i]}));
+  const flows={...rich,site:{...(rich as {site:object}).site,insights:{...(rich as {site:{insights:object}}).site.insights,stats:{...insights.stats,investment:inv,closedBusinesses:closed}}}} as never;
+  const table=insightSections(flows,insightFacts(flows));
+  assert.match(table,/Inwestycje gminy na mieszkańca \(zł rocznie\)<\/td><td class="num"><b>500<\/b> <small>śr\. 2018–2020<\/small>[^]*?class="chg good"><b>↑ \+150,0%<\/b><br><small>2015–2017 → 2018–2020/);
+  assert.match(table,/Wykreślone firmy rocznie, na 10 tys\.<\/td>[^]*?class="chg bad"><b>↑ \+60,0%/);
   const risky={...c,site:{layers,networkDistances:{},ortho:{captures:[]},insights:{...insights,osm:{...insights.osm,zones:[{kind:'cmentarz',name:'Parafialny',distance:60}]},motion:{status:'found' as const,mmPerYear:-7},asbestos:{status:'found' as const,count:2,nearest:0,onParcel:true},forestStand:{status:'found' as const,distance:5,species:'SO'},geology:{status:'found' as const,conditions:'Warunki budowlane dobre',unit:'Piaski'},
     pog:{status:'found' as const,adopted:false,zones:[{layer:'Strefa Planistyczna',title:'SJ - strefa wielofunkcyjna',fields:{'Maksymalna wysokość zabudowy':'12.0','Maksymalny udział powierzchni zabudowy':'30.0'}}]}}} as never};
   const rf=insightFacts(risky),titles=rf.risks.map(r=>r.title).join(' | ');

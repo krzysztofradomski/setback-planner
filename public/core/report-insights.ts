@@ -267,10 +267,6 @@ export function insightSections(c: InsightContext, f: InsightFacts) {
     [T('Nearest station', 'Najbliższa stacja'), `${air.station}, ${dec(air.distance / 1000, pl)} km`],
     [T('Index at report time', 'Indeks w chwili raportu'), `${air.index}${air.at ? ` (${air.at})` : ''}`],
   ]) + `<p><small>${T('A single reading, not a yearly average.', 'Pojedynczy odczyt, nie średnia roczna.')}</small></p>` : `<p>${T('GIOŚ did not answer.', 'GIOŚ nie odpowiedział.')}</p>`);
-  const years = st ? [...new Set([...st.population, ...st.dwellings, ...st.migration].map(x => x.year))].sort().slice(-6) : [];
-  const statRow = (label: string, xs: Stat[]) => xs.length ? `<tr><td>${esc(label)}</td>${years.map(y => { const v = xs.find(x => x.year === y); return `<td class="num">${v ? esc(n0(v.val)) : '–'}</td>`; }).join('')}</tr>` : '';
-  const popChange = st && st.population.length > 1 ? (st.population[st.population.length - 1].val - st.population[0].val) / st.population[0].val * 100 : undefined;
-  const last = st?.buildMonths[st.buildMonths.length - 1];
   /** Compact column chart, oldest year on the left and the latest highlighted on the right. Diverging charts grow up and
    *  down from a zero line. `text` sits above a column, `sub` under its year; faded columns rest on too few data. */
   type Col = { label: string; value: number; text: string; sub?: string; faded?: boolean };
@@ -281,25 +277,41 @@ export function insightSections(c: InsightContext, f: InsightFacts) {
   };
   /** Short figure for a column label: full below 10 000, else "820 tys." / "820k". */
   const short = (v: number) => Math.abs(v) < 10000 ? n0(Math.round(v)) : new Intl.NumberFormat(pl ? 'pl-PL' : 'en-GB', { notation: 'compact', maximumFractionDigits: 1 }).format(v);
-  /** Residents gained or lost each year: total counts barely move on a chart, yearly changes do. */
-  const popTrend = (xs: Stat[]) => {
-    const steps = xs.slice(1).map((x, i) => ({ label: x.year, value: x.val - xs[i].val, val: x.val }));
-    return columns(T('Residents gained or lost each year', 'Przyrost lub ubytek mieszkańców rok do roku'), steps.map(s => ({ label: s.label, value: s.value, text: `${s.value > 0 ? '+' : ''}${n0(s.value)}`, sub: short(s.val) })),
-      T('Change against the year before; under the year: residents that year.', 'Zmiana względem poprzedniego roku; pod rokiem liczba mieszkańców.'), true);
+  /** The commune in numbers: one row per GUS series with its latest value, a sparkline of its shape and an arrow for the
+   *  change. Levels compare the first and last year; yearly flows (homes built, migration, new and closed businesses,
+   *  investment) compare 3-year averages when there are 6 years, so one odd year does not set the arrow. The arrow is
+   *  green when the change is good for someone settling here, red when it is not. */
+  const spark = (xs: Stat[]) => {
+    const vs = xs.map(x => x.val), lo = Math.min(...vs), hi = Math.max(...vs), y = (v: number) => hi === lo ? 12 : 22 - (v - lo) / (hi - lo) * 20, x = (i: number) => 2 + i / (vs.length - 1) * 86;
+    const zero = lo < 0 && hi > 0 ? `<line x1="2" x2="88" y1="${y(0).toFixed(1)}" y2="${y(0).toFixed(1)}"/>` : '';
+    return `<svg class="spark" viewBox="0 0 90 24" width="90" height="24" aria-hidden="true">${zero}<polyline points="${vs.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ')}"/><circle cx="${x(vs.length - 1).toFixed(1)}" cy="${y(vs[vs.length - 1]).toFixed(1)}" r="2.2"/></svg>`;
   };
-  /** Plain columns from zero for a yearly series; `note` adds a small line under each year. */
-  const bars = (title: string, xs: Stat[], unit: (v: number) => string, note?: (year: string) => string) =>
-    columns(esc(title), xs.map(x => ({ label: x.year, value: x.val, text: unit(x.val), ...(note && note(x.year) ? { sub: note(x.year) } : {}) })));
-  const biz = st?.businesses ?? [], bizFirst = biz[0], bizLast = biz[biz.length - 1], inv = st?.investment ?? [];
-  const at = (xs: Stat[] | undefined, year: string) => xs?.find(x => x.year === year)?.val;
-  const economy = st && (biz.length > 1 || inv.length > 1) ? card(T('Investment and business', 'Inwestycje i przedsiębiorczość'), `GUS, Bank Danych Lokalnych · ${st.unit}`,
-    `${bars(T('Commune investment spending per resident (zł)', 'Wydatki inwestycyjne gminy na mieszkańca (zł)'), inv, v => short(v))}
-    ${bars(T('Businesses per 10,000 residents (REGON)', 'Podmioty gospodarcze na 10 tys. mieszkańców (REGON)'), biz, v => short(v), y => { const nw = at(st.newBusinesses, y), cl = at(st.closedBusinesses, y); return nw !== undefined && cl !== undefined ? `+${n0(nw)} / −${n0(cl)}` : ''; })}
-    <p>${bizFirst && bizLast && bizFirst !== bizLast ? esc(T(`Businesses per 10,000 residents: ${n0(bizFirst.val)} (${bizFirst.year}) → ${n0(bizLast.val)} (${bizLast.year}), ${dec((bizLast.val / bizFirst.val - 1) * 100, pl)}%.`, `Podmioty na 10 tys. mieszkańców: ${n0(bizFirst.val)} (${bizFirst.year}) → ${n0(bizLast.val)} (${bizLast.year}), ${(bizLast.val >= bizFirst.val ? '+' : '') + dec((bizLast.val / bizFirst.val - 1) * 100, pl)}%.`)) : ''}</p>
-    <p><small>${T('Commune-wide figures, not just this street. Investment covers schools, roads, utilities and other public projects paid by the commune; businesses include shops, services, firms and sole traders. +new / −closed: businesses registered and removed per 10,000 residents that year.', 'Dane dla całej gminy, nie tylko okolicy działki. Inwestycje to szkoły, drogi, sieci i inne projekty finansowane przez gminę; podmioty to sklepy, usługi, firmy i jednoosobowe działalności. +nowe / −wykreślone: podmioty zarejestrowane i wykreślone w danym roku na 10 tys. mieszkańców.')}</small></p>`, 'wide') : '';
-  const commune = card(T('The commune in numbers', 'Gmina w liczbach'), `GUS, Bank Danych Lokalnych${st ? ' · ' + st.unit : ''}`, st ? `<table class="stats"><tr><th></th>${years.map(y => `<th class="num">${esc(y)}</th>`).join('')}</tr>${statRow(T('Residents', 'Ludność'), st.population)}${statRow(T('New homes completed', 'Mieszkania oddane'), st.dwellings)}${statRow(T('Net migration', 'Saldo migracji'), st.migration)}</table>
-    ${popTrend(st.population)}
-    <p>${popChange !== undefined ? esc(T(`Residents ${popChange >= 0 ? '+' : ''}${dec(popChange, pl)}% (${st.population[0].year}–${st.population[st.population.length - 1].year}).`, `Ludność ${popChange >= 0 ? '+' : ''}${dec(popChange, pl)}% (${st.population[0].year}–${st.population[st.population.length - 1].year}).`)) : ''}${last ? ' ' + esc(T(`A new single-family house took ${dec(last.val, pl)} months to build on average (${last.year}).`, `Budowa domu jednorodzinnego trwała średnio ${dec(last.val, pl)} mies. (${last.year}).`)) : ''}</p>` : `<p>${T('GUS did not answer.', 'GUS nie odpowiedział.')}</p>`, 'wide');
+  const avg = (xs: Stat[]) => xs.reduce((t, x) => t + x.val, 0) / xs.length;
+  const metric = (label: string, xs: Stat[] | undefined, unit: (v: number) => string, flow: boolean, good: 'up' | 'down') => {
+    if (!xs || xs.length < 2) return '';
+    const early = flow && xs.length >= 6 ? xs.slice(0, 3) : [xs[0]], late = flow && xs.length >= 6 ? xs.slice(-3) : [xs[xs.length - 1]];
+    const a = avg(early), b = avg(late), diff = b - a, pct = a > 0 ? (b / a - 1) * 100 : undefined, flat = pct !== undefined ? Math.abs(pct) < 1 : Math.abs(diff) < 0.5;
+    const span = early.length > 1 ? `${early[0].year}–${early[2].year} → ${late[0].year}–${late[2].year}` : `${early[0].year}–${late[0].year}`;
+    // Flows show the recent 3-year average the arrow uses (the overview tile shows the same); levels their latest year.
+    const tone = flat ? 'flat' : (diff > 0) === (good === 'up') ? 'good' : 'bad', last = xs[xs.length - 1], now = late.length > 1 ? { val: b, year: T(`avg ${late[0].year}–${late[2].year}`, `śr. ${late[0].year}–${late[2].year}`) } : last;
+    const shown = pct !== undefined ? `${pct >= 0 ? '+' : '−'}${dec(Math.abs(pct), pl)}%` : `${diff >= 0 ? '+' : '−'}${unit(Math.abs(diff))}`;
+    return `<tr><td>${esc(label)}</td><td class="num"><b>${esc(unit(now.val))}</b> <small>${esc(now.year)}</small></td><td>${spark(xs)}</td><td class="chg ${tone}"><b>${flat ? '→' : diff > 0 ? '↑' : '↓'} ${esc(shown)}</b><br><small>${esc(span)}</small></td></tr>`;
+  };
+  const int = (v: number) => n0(Math.round(v)), signed = (v: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${n0(Math.round(Math.abs(v)))}`;
+  const rowsHtml = st ? [
+    metric(T('Residents', 'Mieszkańcy'), st.population, int, false, 'up'),
+    metric(T('Net migration (people a year)', 'Saldo migracji (osób rocznie)'), st.migration, signed, true, 'up'),
+    metric(T('New homes completed a year', 'Mieszkania oddane rocznie'), st.dwellings, int, true, 'up'),
+    metric(T('Months to build a house', 'Czas budowy domu (mies.)'), st.buildMonths, v => dec(v, pl), false, 'down'),
+    metric(T('Businesses per 10,000 residents', 'Firmy na 10 tys. mieszkańców'), st.businesses, int, false, 'up'),
+    metric(T('New businesses a year, per 10,000', 'Nowe firmy rocznie, na 10 tys.'), st.newBusinesses, int, true, 'up'),
+    metric(T('Closed businesses a year, per 10,000', 'Wykreślone firmy rocznie, na 10 tys.'), st.closedBusinesses, int, true, 'down'),
+    metric(T('Commune investment per resident (zł a year)', 'Inwestycje gminy na mieszkańca (zł rocznie)'), st.investment, int, true, 'up'),
+  ].join('') : '';
+  const commune = card(T('The commune in numbers', 'Gmina w liczbach'), `GUS, Bank Danych Lokalnych${st ? ' · ' + st.unit : ''}`, rowsHtml
+    ? `<table class="stats metrics"><tr><th></th><th class="num">${T('Now', 'Obecnie')}</th><th>${T('Over the years', 'W kolejnych latach')}</th><th>${T('Change', 'Zmiana')}</th></tr>${rowsHtml}</table>
+    <p><small>${T('Commune-wide figures, not just this street. Residents, business density and build time: the latest year, compared with the first. Yearly flows: the average of the last 3 years, compared with the first 3, so one odd year does not set the arrow. Green: a change that favours settling here; red: one that does not. Investment covers schools, roads, utilities and other public projects paid by the commune; businesses include shops, services, firms and sole traders.', 'Dane dla całej gminy, nie tylko okolicy działki. Mieszkańcy, liczba firm i czas budowy: ostatni rok w porównaniu z pierwszym. Wielkości roczne: średnia z ostatnich 3 lat w porównaniu z pierwszymi 3, żeby jeden nietypowy rok nie decydował o strzałce. Zielony: zmiana korzystna dla osiedlających się, czerwony: niekorzystna. Inwestycje to szkoły, drogi, sieci i inne projekty finansowane przez gminę; firmy to sklepy, usługi, spółki i jednoosobowe działalności.')}</small></p>`
+    : `<p>${T('GUS did not answer.', 'GUS nie odpowiedział.')}</p>`, 'wide');
   const lr = f.lr, excerpt = (label: string, text?: string) => text?.trim() ? `<p><small>${esc(label)}</small></p><pre class="kw">${esc(text.trim().slice(0, 2000))}${text.trim().length > 2000 ? '…' : ''}</pre>` : '';
   const register = lr && (lr.number || lr.section3 || lr.section4) ? card(T('Land register', 'Księga wieczysta'), T('Pasted from the EKW register browser (Ministry of Justice)', 'Wklejone z przeglądarki EKW (Ministerstwo Sprawiedliwości)'), rows([
     [T('Number', 'Numer'), lr.number ? kwNumber(lr.number).number : undefined],
@@ -357,7 +369,7 @@ export function insightSections(c: InsightContext, f: InsightFacts) {
   return `<h2>${T('Risks to check', 'Ryzyka do sprawdzenia')}</h2>${list(f.risks, 'risks')}
   <h2>${T('Strengths', 'Mocne strony')}</h2>${list(f.strengths, 'strengths')}
   <h2>${T('Detailed analysis', 'Szczegółowa analiza')}</h2>${osm?.status === 'error' ? `<p><small>${T('OpenStreetMap did not answer in time: road, transport and surroundings are missing. Generate the report again in a moment.', 'OpenStreetMap nie odpowiedział na czas: brak danych o drodze, komunikacji i otoczeniu. Wygeneruj raport ponownie za chwilę.')}</small></p>` : ''}<div class="sitegrid">${pogCard}${ground}${geoCard}${media}${access}${nature}${nearbyCard}${daily}${register}</div>
-  ${ins ? `<h2 id="t-commune">${T('Energy, air and the commune', 'Energia, powietrze i gmina')}</h2><div class="sitegrid">${solar}${airCard}${commune}${economy}</div>` : ''}
+  ${ins ? `<h2 id="t-commune">${T('Energy, air and the commune', 'Energia, powietrze i gmina')}</h2><div class="sitegrid">${solar}${airCard}${commune}</div>` : ''}
   ${history}${prices}
   <h2>${T('Checklist before buying and designing', 'Lista kontrolna przed zakupem i projektem')}</h2><ol class="checks">${[...new Set(f.checks)].map(x => `<li>${esc(x)}</li>`).join('')}</ol>`;
 }
