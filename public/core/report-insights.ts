@@ -177,7 +177,10 @@ export function trendSummary(c: InsightContext, f: InsightFacts) {
 }
 
 /** Risks, strengths, detailed analysis, land history, prices, listings and checklist. */
-export function insightSections(c: InsightContext, f: InsightFacts) {
+/** The report's insight parts, placed by projectReport in reading order: review (risks and strengths), the parcel's own
+ *  ground, utilities and land register, the general plan card (joins the registry maps), surroundings, the market and the
+ *  commune, and the checklist. */
+export function insightParts(c: InsightContext, f: InsightFacts) {
   const pl = c.lang === 'pl', T = (en: string, plText: string) => pl ? plText : en, site = c.site, osm = f.osm, ins = f.ins;
   const list = (items: Item[], cls: string) => items.length ? `<ol class="${cls}">${items.map(i => `<li><b>${esc(i.title.charAt(0).toUpperCase() + i.title.slice(1))}</b>${i.cost ? ` <span class="cost">${esc(i.cost)}</span>` : ''}${i.text ? `<br><small>${esc(i.text)}</small>` : ''}</li>`).join('')}</ol>` : `<p>${T('None found.', 'Nic nie znaleziono.')}</p>`;
   const rows = (pairs: [string, string | undefined][]) => `<table>${pairs.filter(([, v]) => v).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</table>`;
@@ -318,7 +321,7 @@ export function insightSections(c: InsightContext, f: InsightFacts) {
     ...(f.reg ? registerSummary(f.reg, lr.section3, lr.section4, pl).map((line, i) => [i === 0 && lr.section3?.trim() ? T('Section III', 'Dział III') : T('Section IV', 'Dział IV'), line.replace(/^(Section|Dział) I[IV]+: /, '')] as [string, string]) : []),
   ]) + excerpt(T('Section III as pasted', 'Dział III – wklejona treść'), lr.section3) + excerpt(T('Section IV as pasted', 'Dział IV – wklejona treść'), lr.section4)) : '';
   const shots = (site?.history ?? []).filter(h => dataImage(h.image));
-  const history = shots.length ? `<h2>${T('Land history: archival orthophotos', 'Historia terenu: archiwalne ortofotomapy')}</h2><p>${T('Compare the pictures for old ponds, dumps, embankments or cleared forest: they change foundation costs.', 'Porównaj zdjęcia: dawne stawy, wysypiska, nasypy czy wycinki lasu zmieniają koszt fundamentów.')}</p><div class="views">${shots.map(h => `<figure><img alt="${esc(fmtDate(h.date))}" src="${dataImage(h.image)}"><figcaption>${esc(fmtDate(h.date))} · ${esc(h.series)} · GUGiK</figcaption></figure>`).join('')}${dataImage(site!.ortho.image) ? `<figure><img alt="" src="${dataImage(site!.ortho.image)}"><figcaption>${T('Current mosaic', 'Obecna mozaika')} · GUGiK</figcaption></figure>` : ''}</div>` : '';
+  const history = shots.length ? `<h3>${T('Land history: archival orthophotos', 'Historia terenu: archiwalne ortofotomapy')}</h3><p>${T('Compare the pictures for old ponds, dumps, embankments or cleared forest: they change foundation costs.', 'Porównaj zdjęcia: dawne stawy, wysypiska, nasypy czy wycinki lasu zmieniają koszt fundamentów.')}</p><div class="views">${shots.map(h => `<figure><img alt="${esc(fmtDate(h.date))}" src="${dataImage(h.image)}"><figcaption>${esc(fmtDate(h.date))} · ${esc(h.series)} · GUGiK</figcaption></figure>`).join('')}${dataImage(site!.ortho.image) ? `<figure><img alt="" src="${dataImage(site!.ortho.image)}"><figcaption>${T('Current mosaic', 'Obecna mozaika')} · GUGiK</figcaption></figure>` : ''}</div>` : '';
   const p = ins?.prices, num = (v: number) => new Intl.NumberFormat('pl-PL').format(Math.round(v));
   /** Yearly medians as columns; years with fewer than 3 sales are faded because one deal can swing them. */
   const trend = (t: { year: number; count: number; median: number }[] | undefined, unit: string) => {
@@ -350,7 +353,7 @@ export function insightSections(c: InsightContext, f: InsightFacts) {
   const l = ins?.listings, plotAds = l?.items.filter(i => i.price && i.perM2) ?? [], homes = ins?.homes, hl = ins?.homeListings;
   const radius = String((p?.radius ?? 1500) / 1000).replace('.', pl ? ',' : '.');
   const landValue = p?.status === 'ok' ? figure(T('This parcel at today\'s price', 'Ta działka po cenie dziś'), zl(p.estimate!), `${num(p.median!)} zł/m² × ${num(c.area)} m² · ${T('range', 'przedział')} ${zl(Math.round(p.q1! * c.area / 1000) * 1000)} – ${zl(Math.round(p.q3! * c.area / 1000) * 1000)}`) : '';
-  const prices = !ins ? '' : `<h2>${T('Prices nearby', 'Ceny w okolicy')}</h2><p><small>${esc(T(
+  const prices = !ins ? '' : `<h2 class="group">${T('Prices nearby', 'Ceny w okolicy')}</h2><p><small>${esc(T(
     `How the figures are worked out. Price today: the median of free-market sales from notarial deeds within ${radius} km (national price register RCN, GUGiK), using this year's sales, or the 10 latest when there are fewer than 3 this year; the middle half is the range of the middle 50% of those sales. Asking price: the median of current Otodom and OLX ads, what sellers ask rather than what buyers pay. The chart shows each year's median from all sales of the last 4 years; faded years have fewer than 3 sales.`,
     `Jak liczymy. Cena dziś: mediana cen z aktów notarialnych (wolny rynek) w promieniu ${radius} km, z Rejestru Cen Nieruchomości (GUGiK); bierzemy transakcje z bieżącego roku, a gdy jest ich mniej niż 3 – 10 ostatnich. Środkowa połowa to przedział środkowych 50% tych transakcji. Cena ofertowa: mediana bieżących ogłoszeń z Otodom i OLX – to, czego chcą sprzedający, a nie ile płacą kupujący. Wykres pokazuje medianę każdego roku ze wszystkich transakcji z ostatnich 4 lat; lata wyblakłe mają mniej niż 3 transakcje.`))}</small></p>
     ${l?.match ? `<p class="match"><b>${T('This parcel may be listed for sale', 'Ta działka może być wystawiona na sprzedaż')}:</b> <a href="${esc(l.match.url)}">${esc(l.match.title)}</a>${l.match.price ? ` – ${esc(zl(l.match.price))}` : ''}</p>` : ''}
@@ -366,10 +369,20 @@ export function insightSections(c: InsightContext, f: InsightFacts) {
       hl ? { status: hl.flats.status, value: hl.flats.medianPerM2, count: hl.flats.count, items: hl.flats.items } : undefined,
       ['No flat sales in the price register nearby.', 'Brak transakcji mieszkaniami w rejestrze cen w okolicy.'], '',
       T('Per m² of usable floor area. Asking prices from ads in the commune.', 'Cena za m² powierzchni użytkowej. Ogłoszenia z całej gminy.'))}`;
-  return `<h2>${T('Risks to check', 'Ryzyka do sprawdzenia')}</h2>${list(f.risks, 'risks')}
-  <h2>${T('Strengths', 'Mocne strony')}</h2>${list(f.strengths, 'strengths')}
-  <h2>${T('Detailed analysis', 'Szczegółowa analiza')}</h2>${osm?.status === 'error' ? `<p><small>${T('OpenStreetMap did not answer in time: road, transport and surroundings are missing. Generate the report again in a moment.', 'OpenStreetMap nie odpowiedział na czas: brak danych o drodze, komunikacji i otoczeniu. Wygeneruj raport ponownie za chwilę.')}</small></p>` : ''}<div class="sitegrid">${pogCard}${ground}${geoCard}${media}${access}${nature}${nearbyCard}${daily}${register}</div>
-  ${ins ? `<h2 id="t-commune">${T('Energy, air and the commune', 'Energia, powietrze i gmina')}</h2><div class="sitegrid">${solar}${airCard}${commune}</div>` : ''}
-  ${history}${prices}
-  <h2>${T('Checklist before buying and designing', 'Lista kontrolna przed zakupem i projektem')}</h2><ol class="checks">${[...new Set(f.checks)].map(x => `<li>${esc(x)}</li>`).join('')}</ol>`;
+  return {
+    review: `<h2>${T('Risks to check', 'Ryzyka do sprawdzenia')}</h2>${list(f.risks, 'risks')}<h2>${T('Strengths', 'Mocne strony')}</h2>${list(f.strengths, 'strengths')}`,
+    parcelHead: `<h2 class="group">${T('The parcel: ground, utilities, land register', 'Działka: teren, grunt, media, księga')}</h2>`,
+    parcel: `${ground}${geoCard}${media}${register}${ins ? solar : ''}`,
+    history,
+    planning: pogCard,
+    surroundingsHead: `<h2 class="group">${T('Surroundings and everyday life', 'Otoczenie i życie codzienne')}</h2>${osm?.status === 'error' ? `<p><small>${T('OpenStreetMap did not answer in time: road, transport and surroundings are missing. Generate the report again in a moment.', 'OpenStreetMap nie odpowiedział na czas: brak danych o drodze, komunikacji i otoczeniu. Wygeneruj raport ponownie za chwilę.')}</small></p>` : ''}`,
+    surroundings: `<div class="sitegrid">${access}${daily}${nature}${nearbyCard}${ins ? airCard : ''}</div>`,
+    market: `${prices}${ins ? `<h2 class="group" id="t-commune">${T('The commune', 'Gmina')}</h2><div class="sitegrid">${commune}</div>` : ''}`,
+    checklist: `<h2 class="group">${T('Checklist before buying and designing', 'Lista kontrolna przed zakupem i projektem')}</h2><ol class="checks">${[...new Set(f.checks)].map(x => `<li>${esc(x)}</li>`).join('')}</ol>`,
+  };
+}
+/** All insight parts in report order, for callers that want one block. */
+export function insightSections(c: InsightContext, f: InsightFacts) {
+  const p = insightParts(c, f);
+  return [p.review, p.parcelHead, `<div class="sitegrid">${p.parcel}</div>`, p.history, p.planning ? `<div class="sitegrid">${p.planning}</div>` : '', p.surroundingsHead, p.surroundings, p.market, p.checklist].join('\n');
 }
