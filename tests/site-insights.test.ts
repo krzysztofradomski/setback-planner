@@ -1,5 +1,5 @@
 import{test}from'node:test';import assert from'node:assert/strict';
-import{tileElements,readRcn,priceSummary,readOsm,readOtodom,readOlx,distanceToParcel,pointsToParcel,parseInsightsQuery,slug}from'../public/core/site-insights.ts';
+import{tileElements,readRcn,priceSummary,readRcnHomes,homeSummary,yearTrend,readOsm,readOtodom,readOlx,distanceToParcel,pointsToParcel,parseInsightsQuery,slug}from'../public/core/site-insights.ts';
 import{soilClasses}from'../public/core/report-insights.ts';
 import{geographicPoint as geo}from'../public/core/geospatial.ts';
 import{projectReport}from'../public/core/reports.ts';
@@ -18,6 +18,19 @@ test('RCN keeps one recent unbuilt-land sale per transaction and prices the parc
   const p=priceSummary(sales,1500,1500);
   assert.equal(p.median,250);assert.equal(p.estimate,375000);assert.equal(p.buildingOnly,true);
   assert.equal(priceSummary([],1500,1500).status,'none');
+});
+
+test('RCN house and flat sales: one per free-market transaction, flats per m² of all their dwellings, yearly medians oldest first',()=>{
+  const now=Date.parse('2026-11-23');
+  const flat=(id:string,price:number,area:string,date:string,fn='mieszkalna',trade='wolnyRynek')=>`<wfs:member><ms:lokale><ms:TRAN_OZNACZENIE_TRANS>${id}</ms:TRAN_OZNACZENIE_TRANS><ms:TRAN_RODZAJ_TRANS>${trade}</ms:TRAN_RODZAJ_TRANS><ms:TRAN_CENA_BRUTTO>${price}</ms:TRAN_CENA_BRUTTO><ms:DOK_DATA gml:id="x"><gml:timePosition>${date}</gml:timePosition></ms:DOK_DATA><ms:LOK_FUNKCJA>${fn}</ms:LOK_FUNKCJA><ms:LOK_POW_UZYT>${area}</ms:LOK_POW_UZYT><ms:LOK_ADRES>MSC:Błonie;UL:LEGIONÓW</ms:LOK_ADRES></ms:lokale></wfs:member>`;
+  const flats=readRcnHomes(flat('a',400000,'40','2025-03-01')+flat('two',800000,'50','2024-05-01')+flat('two',800000,'50','2024-05-01')+flat('cheap',400000,'50','2024-06-01','mieszkalna','sprzedazZBonifikata')+flat('shop',900000,'60','2025-01-01','handlowoUslugowa')+flat('old',300000,'50','2019-01-01')+flat('noarea',300000,'','2025-02-01'),'flats',now);
+  assert.deepEqual(flats.map(f=>[f.date,f.perM2,f.place]),[['2025-03-01',10000,'Błonie'],['2024-05-01',8000,'Błonie']]);
+  const summary=homeSummary(flats,'flats');
+  assert.equal(summary.median,9000);assert.deepEqual(summary.trend,[{year:2024,count:1,median:8000},{year:2025,count:1,median:10000}]);
+  const house=(id:string,price:number,date:string,kind='mieszkalny')=>`<wfs:member><ms:budynki><ms:TRAN_OZNACZENIE_TRANS>${id}</ms:TRAN_OZNACZENIE_TRANS><ms:TRAN_RODZAJ_TRANS>wolnyRynek</ms:TRAN_RODZAJ_TRANS><ms:TRAN_CENA_BRUTTO>${price}</ms:TRAN_CENA_BRUTTO><ms:DOK_DATA gml:id="x"><gml:timePosition>${date}</gml:timePosition></ms:DOK_DATA><ms:NIER_RODZAJ>nieruchomoscGruntowaZabudowana</ms:NIER_RODZAJ><ms:BUD_RODZAJ>${kind}</ms:BUD_RODZAJ><ms:BUD_POW_UZYT></ms:BUD_POW_UZYT></ms:budynki></wfs:member>`;
+  const houses=homeSummary(readRcnHomes(house('h1',700000,'2024-02-01')+house('h2',900000,'2025-02-01')+house('barn',90000,'2025-02-01','gospodarczy'),'houses',now),'houses');
+  assert.equal(houses.count,2);assert.equal(houses.median,800000);assert.equal(houses.sales[0].perM2,undefined);
+  assert.deepEqual(yearTrend([{date:'2025-01-01',v:3},{date:'2024-01-01',v:1},{date:'2025-06-01',v:5}],x=>x.v),[{year:2024,count:1,median:1},{year:2025,count:2,median:4}]);
 });
 
 test('OpenStreetMap features are measured to the parcel and classified',()=>{

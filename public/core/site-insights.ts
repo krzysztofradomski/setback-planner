@@ -8,6 +8,10 @@ type P = [number, number];
 export interface Near { name?: string; kind: string; distance: number; detail?: string; ref?: string; bearing?: number }
 export interface Stat { year: string; val: number }
 export interface Sale { date: string; price: number; area: number; perM2: number; use?: string; purpose?: string; place?: string }
+/** One house or flat sale from the price register; perM2 is per m² of usable floor area when the register gives it. */
+export interface HomeSale { date: string; price: number; area?: number; perM2?: number; place?: string }
+/** Median per calendar year, oldest first. */
+export interface YearMedian { year: number; count: number; median: number }
 export interface Listing { source: 'Otodom' | 'OLX'; title: string; url: string; price?: number; area?: number; perM2?: number; distance?: number; place?: string }
 export interface SiteInsights {
   retrievedAt: string;
@@ -21,9 +25,13 @@ export interface SiteInsights {
   /** GUS Bank Danych Lokalnych: the commune's yearly figures. */
   stats?: { unit: string; population: Stat[]; dwellings: Stat[]; migration: Stat[]; buildMonths: Stat[] };
   drives: (Near & { km: number; minutes: number })[];
-  prices: { status: 'ok' | 'none' | 'error'; radius: number; count: number; median?: number; q1?: number; q3?: number; estimate?: number; buildingOnly?: boolean; sales: Sale[] };
+  prices: { status: 'ok' | 'none' | 'error'; radius: number; count: number; median?: number; q1?: number; q3?: number; estimate?: number; buildingOnly?: boolean; sales: Sale[]; trend?: YearMedian[] };
+  /** Neighbourhood context from the same register: whole-house prices and flat prices per m². */
+  homes?: { houses: HomeSummary; flats: HomeSummary };
   listings: { status: 'ok' | 'none' | 'error'; searched: string[]; items: Listing[]; match?: Listing };
 }
+
+export interface HomeSummary { status: 'ok' | 'none' | 'error'; count: number; median?: number; q1?: number; q3?: number; trend: YearMedian[]; sales: HomeSale[] }
 
 const segDist = (p: P, a: P, b: P) => { const dx = b[0] - a[0], dy = b[1] - a[1], t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy || 1))); return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy); };
 export const insideRing = (p: P, ring: P[]) => { let c = false; for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) { const [xi, yi] = ring[i], [xj, yj] = ring[j]; if ((yi > p[1]) !== (yj > p[1]) && p[0] < (xj - xi) * (p[1] - yi) / (yj - yi) + xi) c = !c; } return c; };
@@ -43,6 +51,12 @@ export function pointsToParcel(ring: P[], points: P[]): number | null {
 }
 const median = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b), m = s.length / 2; return s.length % 2 ? s[Math.floor(m)] : (s[m - 1] + s[m]) / 2; };
 const quantile = (xs: number[], q: number) => { const s = [...xs].sort((a, b) => a - b), i = (s.length - 1) * q, lo = Math.floor(i); return s[lo] + (s[Math.ceil(i)] - s[lo]) * (i - lo); };
+/** Yearly medians of `value`, oldest year first, so a price trend reads left to right. */
+export function yearTrend<T extends { date: string }>(items: T[], value: (t: T) => number | undefined): YearMedian[] {
+  const by = new Map<number, number[]>();
+  for (const t of items) { const v = value(t), y = Number(t.date.slice(0, 4)); if (v !== undefined && Number.isFinite(v)) by.set(y, [...by.get(y) ?? [], v]); }
+  return [...by].sort((a, b) => a[0] - b[0]).map(([year, vs]) => ({ year, count: vs.length, median: Math.round(median(vs)) }));
+}
 export const slug = (s: string) => s.toLowerCase().replace(/ł/g, 'l').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/^powiat\s+/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 const opt = <K extends string, V>(k: K, v: V | undefined) => (v ? { [k]: v } : {}) as Partial<Record<K, V>>;
 
@@ -180,12 +194,42 @@ export function readRcn(xml: string, now = Date.now()): Sale[] {
   }
   return [...out.values()].sort((a, b) => b.date.localeCompare(a.date));
 }
+/** Free-market house or flat sales from an RCN WFS answer (ms:budynki or ms:lokale): one per transaction, newest first.
+ *  A transaction selling several flats (or a flat with a garage unit) is priced per m² of all its dwellings together. */
+export function readRcnHomes(xml: string, kind: 'houses' | 'flats', now = Date.now()): HomeSale[] {
+  const deals = new Map<string, { date: string; price: number; area: number; known: boolean; place?: string }>();
+  for (const m of xml.matchAll(/<wfs:member>([\s\S]*?)<\/wfs:member>/g)) {
+    const f = (k: string) => m[1].match(new RegExp(`<ms:${k}[^>]*>([\\s\\S]*?)</ms:${k}>`))?.[1].replace(/<[^>]+>/g, '').trim() ?? '';
+    if (f('TRAN_RODZAJ_TRANS') !== 'wolnyRynek') continue;
+    if (kind === 'flats' ? f('LOK_FUNKCJA') !== 'mieszkalna' : f('BUD_RODZAJ') !== 'mieszkalny' || f('NIER_RODZAJ') !== 'nieruchomoscGruntowaZabudowana') continue;
+    const price = Number(f('TRAN_CENA_BRUTTO')), date = f('DOK_DATA').slice(0, 10), floor = Number(f(kind === 'flats' ? 'LOK_POW_UZYT' : 'BUD_POW_UZYT'));
+    if (!(price > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(date) || now - Date.parse(date) > 4 * 365 * 864e5) continue;
+    const id = f('TRAN_OZNACZENIE_TRANS') || f('DOK_OZNACZENIE') + date, d = deals.get(id) ?? { date, price, area: 0, known: true, place: f(kind === 'flats' ? 'LOK_ADRES' : 'BUD_ADRES').match(/MSC:([^;]+)/)?.[1] };
+    if (floor > 0) d.area += floor; else d.known = false;
+    deals.set(id, d);
+  }
+  const out: HomeSale[] = [];
+  for (const d of deals.values()) {
+    const area = d.known && d.area > 0 ? d.area : undefined, perM2 = area ? d.price / area : undefined;
+    // Plausibility: a flat needs its area and 2 000–40 000 zł/m²; a house 50 000 zł – 20 mln zł.
+    if (kind === 'flats' ? !(perM2 && area! >= 15 && area! <= 400 && perM2 >= 2000 && perM2 <= 40000) : !(d.price >= 50000 && d.price <= 2e7)) continue;
+    out.push({ date: d.date, price: d.price, ...(area ? { area: Math.round(area * 10) / 10, perM2: Math.round(perM2!) } : {}), ...(d.place ? { place: d.place } : {}) });
+  }
+  return out.sort((a, b) => b.date.localeCompare(a.date));
+}
+/** Flats are summarised per m², houses by their whole price (the register rarely gives a house's floor area). */
+export function homeSummary(sales: HomeSale[], kind: 'houses' | 'flats'): HomeSummary {
+  const value = (s: HomeSale) => kind === 'flats' ? s.perM2 : s.price, vs = sales.map(value).filter((v): v is number => v !== undefined);
+  if (!vs.length) return { status: 'none', count: 0, trend: [], sales: [] };
+  return { status: 'ok', count: vs.length, median: Math.round(median(vs)), q1: Math.round(quantile(vs, .25)), q3: Math.round(quantile(vs, .75)), trend: yearTrend(sales, value), sales: sales.slice(0, 8) };
+}
+
 /** Median price of comparable sales (housing land when at least three are known) and the parcel's value at that price. */
 export function priceSummary(sales: Sale[], area: number, radius: number): SiteInsights['prices'] {
   const building = sales.filter(s => /mieszkan|zabud/i.test(`${s.purpose} ${s.use}`)), use = building.length >= 3 ? building : sales;
   if (!use.length) return { status: 'none', radius, count: 0, sales: [] };
   const per = use.map(s => s.perM2), med = median(per);
-  return { status: 'ok', radius, count: use.length, median: Math.round(med), q1: Math.round(quantile(per, .25)), q3: Math.round(quantile(per, .75)), estimate: Math.round(med * area / 1000) * 1000, buildingOnly: use === building, sales: use.slice(0, 12) };
+  return { status: 'ok', radius, count: use.length, median: Math.round(med), q1: Math.round(quantile(per, .25)), q3: Math.round(quantile(per, .75)), estimate: Math.round(med * area / 1000) * 1000, buildingOnly: use === building, sales: use.slice(0, 12), trend: yearTrend(use, s => s.perM2) };
 }
 
 /** Plot listings in an Otodom search page (__NEXT_DATA__). */
@@ -244,10 +288,14 @@ export async function fetchSiteInsights(input: { point: P; ring: P[]; area: numb
   });
   // RCN WFS takes the EPSG:2180 box in northing,easting order.
   const radius = 1500;
-  // Filtered to unbuilt land on the server: a plain box fills the 1000-record cap with flats and misses most land sales.
-  const rcnFilter = `<fes:Filter xmlns:fes="http://www.opengis.net/fes/2.0" xmlns:gml="http://www.opengis.net/gml/3.2"><fes:And><fes:BBOX><fes:ValueReference>msGeometry</fes:ValueReference><gml:Envelope srsName="urn:ogc:def:crs:EPSG::2180"><gml:lowerCorner>${n - radius} ${e - radius}</gml:lowerCorner><gml:upperCorner>${n + radius} ${e + radius}</gml:upperCorner></gml:Envelope></fes:BBOX><fes:PropertyIsEqualTo><fes:ValueReference>NIER_RODZAJ</fes:ValueReference><fes:Literal>nieruchomoscGruntowaNiezabudowana</fes:Literal></fes:PropertyIsEqualTo></fes:And></fes:Filter>`;
-  const pricesTask = get(`https://mapy.geoportal.gov.pl/wss/service/rcn?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=ms:dzialki&COUNT=1000&FILTER=${encodeURIComponent(rcnFilter)}`, {}, 30000)
+  // Each register layer is filtered on the server (kind and the last 4 years): a plain box fills the 1000-record cap with
+  // flats and old deeds and misses most of what the report needs.
+  const since = new Date(Date.now() - 4 * 365 * 864e5).toISOString().slice(0, 10);
+  const rcn = (layer: string, ...equal: [string, string][]) => get(`https://mapy.geoportal.gov.pl/wss/service/rcn?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=ms:${layer}&COUNT=1000&FILTER=${encodeURIComponent(`<fes:Filter xmlns:fes="http://www.opengis.net/fes/2.0" xmlns:gml="http://www.opengis.net/gml/3.2"><fes:And><fes:BBOX><fes:ValueReference>msGeometry</fes:ValueReference><gml:Envelope srsName="urn:ogc:def:crs:EPSG::2180"><gml:lowerCorner>${n - radius} ${e - radius}</gml:lowerCorner><gml:upperCorner>${n + radius} ${e + radius}</gml:upperCorner></gml:Envelope></fes:BBOX>${equal.map(([k, v]) => `<fes:PropertyIsEqualTo><fes:ValueReference>${k}</fes:ValueReference><fes:Literal>${v}</fes:Literal></fes:PropertyIsEqualTo>`).join('')}<fes:PropertyIsGreaterThanOrEqualTo><fes:ValueReference>DOK_DATA</fes:ValueReference><fes:Literal>${since}</fes:Literal></fes:PropertyIsGreaterThanOrEqualTo></fes:And></fes:Filter>`)}`, {}, 30000);
+  const pricesTask = rcn('dzialki', ['NIER_RODZAJ', 'nieruchomoscGruntowaNiezabudowana'])
     .then(xml => priceSummary(readRcn(xml), area, radius));
+  const homesTask = Promise.allSettled([rcn('budynki', ['BUD_RODZAJ', 'mieszkalny'], ['NIER_RODZAJ', 'nieruchomoscGruntowaZabudowana']), rcn('lokale', ['LOK_FUNKCJA', 'mieszkalna'])])
+    .then(([houses, flats]) => ({ houses: houses.status === 'fulfilled' ? homeSummary(readRcnHomes(houses.value, 'houses'), 'houses') : { status: 'error' as const, count: 0, trend: [], sales: [] }, flats: flats.status === 'fulfilled' ? homeSummary(readRcnHomes(flats.value, 'flats'), 'flats') : { status: 'error' as const, count: 0, trend: [], sales: [] } }));
   const listingsTask = adminTask.then(async admin => {
     if (!admin) throw new Error('No admin names');
     const [v, c, g, r] = [admin.voivodeship, admin.county, admin.commune, admin.region].map(slug), searched: string[] = [], items: Listing[] = [];
@@ -289,7 +337,7 @@ export async function fetchSiteInsights(input: { point: P; ring: P[]; area: numb
     if (!unit) throw new Error('Commune not found in GUS');
     return readBdl(await json(`${base}/data/by-unit/${unit.id}?${Object.values(bdlVariables).map(v => 'var-id=' + v).join('&')}&format=json`), unit.name);
   });
-  const [overpassResult, tileResult, admin, prices, listings, solar, air, stats] = await Promise.allSettled([osmTask, tilesTask, adminTask, pricesTask, listingsTask, solarTask, airTask, statsTask]);
+  const [overpassResult, tileResult, admin, prices, listings, solar, air, stats, homes] = await Promise.allSettled([osmTask, tilesTask, adminTask, pricesTask, listingsTask, solarTask, airTask, statsTask, homesTask]);
   const osm = overpassResult.status === 'fulfilled' ? overpassResult : tileResult.status === 'fulfilled' ? { status: 'fulfilled' as const, value: { elements: tileResult.value, source: 'tiles' as const } } : overpassResult;
   const elements = osm.status === 'fulfilled' ? osm.value.elements : [];
   // Drive times to the commune seat and the voivodeship capital, located with the GUGiK geocoder (stable, unlike Overpass).
@@ -319,6 +367,7 @@ export async function fetchSiteInsights(input: { point: P; ring: P[]; area: numb
     drives,
     prices: prices.status === 'fulfilled' ? prices.value : { status: 'error', radius, count: 0, sales: [] },
     listings: listings.status === 'fulfilled' ? listings.value : { status: 'error', searched: [], items: [] },
+    ...(homes.status === 'fulfilled' ? { homes: homes.value } : {}),
     ...(solar.status === 'fulfilled' ? { solar: solar.value } : {}),
     ...(air.status === 'fulfilled' ? { air: air.value } : {}),
     ...(stats.status === 'fulfilled' ? { stats: stats.value } : {}),
