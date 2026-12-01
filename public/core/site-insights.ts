@@ -79,8 +79,9 @@ export function yearTrend<T extends { date: string }>(items: T[], value: (t: T) 
 export const slug = (s: string) => s.toLowerCase().replace(/ł/g, 'l').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/^powiat\s+/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 const opt = <K extends string, V>(k: K, v: V | undefined) => (v ? { [k]: v } : {}) as Partial<Record<K, V>>;
 
+const surfaceNames: Record<string, string> = { asphalt: 'asfalt', concrete: 'beton', paving_stones: 'kostka', sett: 'bruk' };
 const paved = /^(asphalt|paved|concrete|concrete:plates|concrete:lanes|paving_stones|sett|chipseal|metal)$/;
-const roadKinds: Record<string, string> = { motorway: 'autostrada', trunk: 'droga ekspresowa', primary: 'droga główna', secondary: 'droga drugorzędna', tertiary: 'droga lokalna', unclassified: 'droga lokalna', residential: 'ulica osiedlowa', living_street: 'strefa zamieszkania', service: 'droga dojazdowa', track: 'droga gruntowa', road: 'droga' };
+const roadKinds: Record<string, string> = { motorway: 'autostrada', trunk: 'droga ekspresowa', primary: 'droga główna', secondary: 'droga drugorzędna', tertiary: 'droga trzeciorzędna', unclassified: 'droga lokalna', residential: 'ulica osiedlowa', living_street: 'strefa zamieszkania', service: 'droga dojazdowa', track: 'droga gruntowa', road: 'droga' };
 export interface OsmElement { type: string; lat?: number; lon?: number; center?: { lat: number; lon: number }; geometry?: { lat: number; lon: number }[]; tags?: Record<string, string> }
 const amenityKinds: [string, (t: Record<string, string>) => boolean][] = [['szkoła', t => t.amenity === 'school'], ['przedszkole', t => t.amenity === 'kindergarten'], ['sklep spożywczy', t => t.shop === 'supermarket' || t.shop === 'convenience'], ['apteka', t => t.amenity === 'pharmacy'], ['przychodnia', t => t.amenity === 'doctors' || t.amenity === 'clinic']];
 /** Nearest features of each kind from an Overpass answer, measured to the parcel ring (EPSG:2180). */
@@ -95,7 +96,7 @@ export function readOsm(elements: OsmElement[], ring: P[]): SiteInsights['osm'] 
       const bearing = distance > 0 ? Math.round((Math.atan2(closest[0] - cx, closest[1] - cy) * 180 / Math.PI + 360) % 360) % 360 : undefined;
       return { ...describe(e.tags!), distance, ...(bearing !== undefined ? { bearing } : {}) };
     }).sort((a, b) => a.distance - b.distance);
-  const road = near(x => !!roadKinds[x.highway] && !/^(motorway|trunk)$/.test(x.highway), x => ({ name: x.name ?? x.ref, kind: roadKinds[x.highway], ...(x.ref ? { ref: x.ref } : {}), detail: x.surface ? (paved.test(x.surface) ? 'utwardzona' : 'nieutwardzona') : x.highway === 'track' ? 'nieutwardzona' : undefined }))[0];
+  const road = near(x => !!roadKinds[x.highway] && !/^(motorway|trunk)$/.test(x.highway), x => ({ name: x.name ?? x.ref, kind: roadKinds[x.highway], ...(x.ref ? { ref: x.ref } : {}), detail: x.surface ? (paved.test(x.surface) ? (surfaceNames[x.surface] ? `utwardzona (${surfaceNames[x.surface]})` : 'utwardzona') : 'nieutwardzona') : x.highway === 'track' ? 'nieutwardzona' : undefined }))[0];
   const count = elements.find(e => e.type === 'count')?.tags;
   return {
     status: 'ok', ...opt('road', road),
@@ -151,6 +152,15 @@ export function readBdl(j: { results?: { id: number | string; values?: { year: s
   return out;
 }
 
+/** Split a line into runs that carry one label each (a tile may merge two named streets into one line); the vertex where the name changes ends one run and starts the next. */
+export function byLabel<Q>(line: Q[], labelOf: (q: Q) => string | undefined): (readonly [Q[], string | undefined])[] {
+  const runs: [Q[], string | undefined][] = [];
+  for (const q of line) {
+    const n = labelOf(q), run = runs.at(-1);
+    if (run && (!n || !run[1] || n === run[1])) { run[0].push(q); run[1] ??= n; } else runs.push([run ? [run[0].at(-1)!, q] : [q], n]);
+  }
+  return runs;
+}
 const TILE_ZOOM = 14, tileOf = (lon: number, lat: number) => { const k = 2 ** TILE_ZOOM, r = lat * Math.PI / 180; return [Math.floor((lon + 180) / 360 * k), Math.floor((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * k)]; };
 const tileLonLat = (x: number, y: number): [number, number] => { const k = 2 ** TILE_ZOOM; return [x / k * 360 - 180, Math.atan(Math.sinh(Math.PI * (1 - 2 * y / k))) * 180 / Math.PI]; };
 /** The same features from OpenStreetMap vector tiles (VersaTiles shortbread), turned into Overpass-like elements for readOsm. */
@@ -166,6 +176,12 @@ export async function tileElements(tiles: { buffer: Uint8Array; x: number; y: nu
   };
   for (const { buffer, x, y } of tiles) {
     const tile = new VectorTile(new PbfReader(buffer));
+    // Shortbread `streets` carry no names; `street_labels` are the same lines with names, so join them on shared vertices.
+    const labelAt = new Map<string, string>(), labels = tile.layers.street_labels;
+    for (let i = 0; labels && i < labels.length; i++) {
+      const f = labels.feature(i), name = f.properties.name;
+      if (name) for (const part of f.loadGeometry()) for (const q of part) labelAt.set(`${f.properties.kind}:${q.x},${q.y}`, String(name));
+    }
     for (const [name, toTags] of Object.entries(kindTags)) {
       const layer = tile.layers[name];
       for (let i = 0; layer && i < layer.length; i++) {
@@ -173,11 +189,11 @@ export async function tileElements(tiles: { buffer: Uint8Array; x: number; y: nu
         if (!tags) continue;
         if (name === 'streets' && f.properties.surface) tags.surface = String(f.properties.surface);
         if (f.properties.name) tags.name = String(f.properties.name);
-        for (const part of f.loadGeometry()) {
+        for (const [part, label] of name === 'streets' ? f.loadGeometry().flatMap(p => byLabel(p, q => labelAt.get(`${f.properties.kind}:${q.x},${q.y}`))) : f.loadGeometry().map(p => [p, undefined] as const)) {
           const geometry = part.map(q => { const [lon, lat] = tileLonLat(x + q.x / layer.extent, y + q.y / layer.extent); return { lat, lon }; });
           // a forest the parcel stands in: its outline is far away, so mark the inside with the query point itself
           if (f.type === 3 && insideRing(point, geometry.map(g => projectPoint([g.lon, g.lat])))) { const [lon, lat] = geographicPoint(point); geometry.push({ lat, lon }); }
-          out.push({ type: f.type === 1 ? 'node' : 'way', tags: { ...tags }, ...(f.type === 1 ? geometry[0] : { geometry }) });
+          out.push({ type: f.type === 1 ? 'node' : 'way', tags: { ...tags, ...(label ? { name: label } : {}) }, ...(f.type === 1 ? geometry[0] : { geometry }) });
         }
       }
     }

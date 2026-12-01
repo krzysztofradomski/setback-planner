@@ -169,6 +169,12 @@ test('vector tiles stand in for Overpass: roads, land use and a building count',
   assert.ok(osm.road&&osm.road.distance<300);
   assert.equal(elements.at(-1)?.type,'count');
 });
+test('a tile line merging two named streets splits where the name changes',async()=>{
+  const {byLabel}=await import('../public/core/site-insights.ts');
+  const names:Record<number,string>={1:'Poniatowskiego',2:'Poniatowskiego',4:'Lesznowska'};
+  assert.deepEqual(byLabel([1,2,3,4,5],q=>names[q]),[[[1,2,3],'Poniatowskiego'],[[3,4,5],'Lesznowska']]);
+  assert.deepEqual(byLabel([7,8],()=>undefined),[[[7,8],undefined]]);
+});
 test('report risks carry no invented cost estimates',async()=>{
   const src=(await import('node:fs')).readFileSync(new URL('../public/core/report-insights.ts',import.meta.url),'utf8');
   assert.doesNotMatch(src,/tys\. zł|thousand zł|\* 300|levellingCost/);
