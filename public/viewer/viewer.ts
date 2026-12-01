@@ -9,7 +9,7 @@ import { buildBuilding, groundShape, disposeObject, type TextureFactory } from '
 import { materialPresets } from '../core/materials.ts';
 import { validRing } from '../core/geometry.ts';
 import type { Scene } from '../core/scene.ts';
-import type { SceneContext } from '../core/context.ts';
+import { woodSpots, type SceneContext } from '../core/context.ts';
 import type { CatalogExterior } from '../core/catalogs.ts';
 import { setbackArea } from '../core/placement.ts';
 import { pointLocation } from '../core/geometry.ts';
@@ -268,15 +268,20 @@ export function createViewer(container:HTMLElement,onFailure:()=>void){
       if(taken.has(key)||(plot.length>2&&pointLocation(p,plot)!=='outside')||rings.some(r=>pointLocation(p,r)!=='outside'))continue;
       taken.add(key);spots.push({...p,s:.75+((px*7+py*13)%10)/20});if(spots.length>=450)break;
     }
-    if(!spots.length)return;
+    if(!spots.length)return;// keep the OpenStreetMap trees planted when the context arrived
     canopySpots=spots;canopySeason='';seasonCanopy();
+  }
+  /** Trees in the woods OpenStreetMap maps, planted at once: the photo may hang, fail or come greyscale (GUGiK, 2026-12); green canopy in it replaces them. */
+  function woodTrees(ctx:SceneContext){
+    const spots=woodSpots(ctx,lastPlot);if(!spots.length)return;
+    canopySpots=spots;canopySeason='';seasonCanopy();render();
   }
   function setContext(ctx:SceneContext|null){
     disposeObject(contextGroup);contextActive=!!ctx;canopySpots=[];canopy=null;contextGround=null;contextWalls=[];
     content.traverse(o=>{if(o.userData.parcelGround){const m=(o as THREE.Mesh).material as THREE.MeshStandardMaterial;m.opacity=ctx?.3:1;m.depthWrite=!ctx;}});
     if(!ctx){render();return;}
     const plane=new THREE.Mesh(new THREE.PlaneGeometry(ctx.half*2,ctx.half*2),new THREE.MeshStandardMaterial({color:'#ffffff',roughness:1}));
-    contextGround=plane;seasonCanopy();plane.rotation.x=-Math.PI/2;plane.position.set(ctx.center.x,-0.04,ctx.center.y);plane.receiveShadow=plane.userData.ground=true;contextGroup.add(plane);
+    contextGround=plane;woodTrees(ctx);seasonCanopy();plane.rotation.x=-Math.PI/2;plane.position.set(ctx.center.x,-0.04,ctx.center.y);plane.receiveShadow=plane.userData.ground=true;contextGroup.add(plane);
     // The national orthophoto service sometimes fails (502s): retry twice with a pause, then fall back to plain ground and
     // tell the page (a 'contextissue' event on the container), so the visitor knows why there are no trees or photo.
     contextReady=new Promise<void>(done=>{const load=(attempt:number)=>new THREE.TextureLoader().setCrossOrigin('anonymous').load(ctx.ortho,texture=>{if(disposed||!plane.parent){texture.dispose();done();return;}texture.colorSpace=THREE.SRGBColorSpace;texture.anisotropy=renderer.capabilities.getMaxAnisotropy();const m=plane.material as THREE.MeshStandardMaterial;m.map=texture;m.needsUpdate=true;roofMat.map=texture;roofMat.color.set('#ffffff');roofMat.needsUpdate=true;addCanopyTrees(texture.image as CanvasImageSource,ctx);render();done();},undefined,()=>{

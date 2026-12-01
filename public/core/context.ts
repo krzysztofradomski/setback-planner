@@ -12,7 +12,10 @@ export interface SceneContext {
   retrievedAt: string;
   /** Fence lines on neighbouring parcels' boundaries, filled in after the ULDK lookups. */
   fences?: [Point, Point][];
+  /** OpenStreetMap forest, scrub and park areas (all rings of each, holes included); trees when the photo has none. */
+  woods?: Wood[];
 }
+export interface Wood { rings: Point[][]; spacing: number }
 
 const MARGIN = 70, MAX_HALF = 260, METRES_PER_LEVEL = 3, DEFAULT_LEVELS = 2;
 
@@ -71,6 +74,40 @@ export async function buildingsFromTile(buffer: Uint8Array, x: number, y: number
     const c = ring.reduce((s, p) => ({ x: s.x + p.x / ring.length, y: s.y + p.y / ring.length }), { x: 0, y: 0 });
     if (Math.abs(c.x - center.x) > half || Math.abs(c.y - center.y) > half) continue;
     out.push({ ring, kind: 'building', onParcel: pointLocation(c, scene.plot) !== 'outside', ...estimateHeight({}) });
+  }
+  return out;
+}
+
+/** Metres between trees planted in each mapped kind of greenery: dense woodland, sparser scrub, scattered park trees. */
+const WOOD_SPACING: Record<string, number> = { forest: 5, wood: 5, scrub: 8, park: 14 };
+/** Wooded areas from one tile's `land` layer, in local coordinates. */
+export async function woodsFromTile(buffer: Uint8Array, x: number, y: number, scene: Scene): Promise<Wood[]> {
+  const origin = scene.coordinates.projected?.origin;
+  if (!origin) throw new Error('Parcel is not georeferenced');
+  const [{ VectorTile }, { PbfReader }] = await Promise.all([import('@mapbox/vector-tile'), import('pbf')]);
+  const layer = new VectorTile(new PbfReader(buffer)).layers.land, out: Wood[] = [];
+  for (let i = 0; layer && i < layer.length; i++) {
+    const feature = layer.feature(i), spacing = WOOD_SPACING[String(feature.properties.kind)];
+    if (!spacing || feature.type !== 3) continue;
+    const rings = feature.loadGeometry().map(part => part.map(p => { const [e, n] = projectPoint(tileLonLat(x + p.x / layer.extent, y + p.y / layer.extent)); return { x: e - origin.x, y: origin.y - n }; })).filter(r => r.length >= 3);
+    if (rings.length) out.push({ rings, spacing });
+  }
+  return out;
+}
+/** Tree spots on a jittered grid inside the mapped woods (even-odd over each area's rings, so clearings stay empty),
+ *  within the context square and outside the parcel and buildings. Estimated positions, not surveyed trees. */
+export function woodSpots(ctx: SceneContext, plot: Point[], max = 450): { x: number; y: number; s: number }[] {
+  const out: { x: number; y: number; s: number }[] = [], rings = ctx.buildings.map(b => b.ring);
+  for (const wood of ctx.woods ?? []) {
+    const d = wood.spacing;
+    for (let gy = Math.ceil((ctx.center.y - ctx.half) / d); gy * d <= ctx.center.y + ctx.half; gy++) for (let gx = Math.ceil((ctx.center.x - ctx.half) / d); gx * d <= ctx.center.x + ctx.half; gx++) {
+      const h = Math.sin(gx * 12.9898 + gy * 78.233) * 43758.5453, j = h - Math.floor(h); // stable jitter per cell
+      const p = { x: (gx + j * .6 - .3) * d, y: (gy + (j * 7 % 1) * .6 - .3) * d };
+      if (wood.rings.filter(r => pointLocation(p, r) !== 'outside').length % 2 === 0) continue;
+      if ((plot.length > 2 && pointLocation(p, plot) !== 'outside') || rings.some(r => pointLocation(p, r) !== 'outside')) continue;
+      out.push({ ...p, s: .75 + j * .5 });
+      if (out.length >= max) return out;
+    }
   }
   return out;
 }
@@ -138,9 +175,9 @@ export async function loadContext(scene: Scene, fetcher: typeof fetch = fetch): 
     if (!r.ok) throw new Error('Building tiles unavailable');
     const buffer = new Uint8Array(await r.arrayBuffer());
     if (buffer.length > 4_000_000) throw new Error('Tile too large');
-    return buildingsFromTile(buffer, t.x, t.y, scene, center, half);
+    return [await buildingsFromTile(buffer, t.x, t.y, scene, center, half), await woodsFromTile(buffer, t.x, t.y, scene)] as const;
   }));
-  return { ...frame, buildings: parts.flat() };
+  return { ...frame, buildings: parts.flatMap(p => p[0] ?? []), woods: parts.flatMap(p => p[1] ?? []) };
 }
 
 /** Parcels touching ours, found by asking ULDK for the parcel 2.5 m outside the middle of each edge (one request at a time). */

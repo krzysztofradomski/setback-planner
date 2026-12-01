@@ -39,3 +39,15 @@ test('neighbour fences skip lines already fenced by our parcel or another neighb
   assert.equal(segs.length,6);// 3 new edges each; the shared edges are not fenced twice
   assert.ok(segs.every(([a,b])=>!(a.x===10&&b.x===10&&Math.min(a.y,b.y)===0&&Math.max(a.y,b.y)===10)));
 });
+test('without photo trees, mapped woods give tree spots: inside the woods, outside the parcel and clearings, capped',async()=>{
+  const {woodsFromTile,woodSpots}=await import('../public/core/context.ts');
+  const woods=await woodsFromTile(tile,9153,5386,scene);assert.ok(woods.length>0,'forest/park decoded');
+  const {center,half}=contextBounds(scene),plot=scene.plot;
+  const ring=[{x:-50,y:-50},{x:80,y:-50},{x:80,y:90},{x:-50,y:90}],hole=[{x:-40,y:-40},{x:-20,y:-40},{x:-20,y:-20},{x:-40,y:-20}];
+  const spots=woodSpots({center,half,ortho:'',buildings:[],retrievedAt:'',woods:[{rings:[ring,hole],spacing:5}]},plot);
+  assert.ok(spots.length>100,'dense woodland: '+spots.length);
+  assert.ok(spots.every(p=>!(p.x>=0&&p.x<=30&&p.y>=0&&p.y<=40)),'none on the parcel');
+  assert.ok(spots.every(p=>!(p.x>-40&&p.x<-20&&p.y>-40&&p.y<-20)),'none in the clearing');
+  assert.equal(woodSpots({center,half,ortho:'',buildings:[],retrievedAt:'',woods:[{rings:[ring],spacing:5}]},plot,10).length,10);
+  assert.deepEqual(woodSpots({center,half,ortho:'',buildings:[],retrievedAt:'',woods:[]},plot),[]);
+});
