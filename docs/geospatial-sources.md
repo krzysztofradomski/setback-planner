@@ -67,3 +67,17 @@ Three further direct PIG-PIB map integrations use providers named in Gruntometr'
 Capabilities advertised EPSG:3857. Each actual WMS 1.1.1 GetMap returned 200 PNG and echoed the requesting localhost Origin in Access-Control-Allow-Origin. SOPO was additionally tested at BBOX `2220000,6420000,2225000,6425000` with 256×256 pixels and returned a nonempty 10,859-byte PNG. SOPO advertises a scale window approximately 1:4,630–1:94,589 for these layers: request native tiles at zoom 13–16 (`maxzoom:17`) and let MapLibre enlarge them at closer zooms, retaining the original raster resolution. This avoids blank tiles beyond the advertised minimum scale. Wells are requested from zoom 11 to respect their approximately 1:472,470 maximum scale. Mining and wells tests used the earlier shared 20 km BBOX.
 
 These maps display published objects and areas. They do not automatically intersect the parcel with hazards, produce a geology verdict, estimate groundwater depth, model subsidence, determine soil bearing capacity or replace site investigation. Mapping coverage and survey dates vary. Direct official BDOT10k WMS discovery was attempted but capabilities repeatedly timed out; no unverified road or forest layer was added. Existing OSM, ortho and nature-protection layers remain useful visual context, without routing or legal road-access conclusions.
+
+## Further report sources — checked 2026-12-02
+
+Each candidate was asked 27 times (9 parcels across Poland × 3 rounds) with the exact query the worker sends. Kept only those that answered every time with parcel-relevant data:
+
+| Source | Query | Result |
+| --- | --- | --- |
+| GUGiK UUG `GetAddressReverse` | nearest address point within 100 m | 27/27, median 74 ms. Kept: address and postcode. |
+| PRG WFS `ms:A04_Granice_miast` | 2 m BBOX at the point (northing,easting) | 27/27, max 5.3 s. Kept: inside/outside town limits; farmland inside towns needs no conversion decision (art. 5b). |
+| GUS BDL vars 79133/79130/79127/79214 | same `data/by-unit` call as the other commune figures | 27/27. Kept: % of residents on water, sewer, gas; registered unemployment. |
+| Open-Meteo archive (ERA5) | 3 full years, 4 daily variables | 27/27, median 209 ms. A 10-year, 5-variable request hit HTTP 429 after 7 calls (requests are weighted by days), so the request stays at 3 years. CC BY 4.0, credited in the report. |
+| IMGW-PIB `api/data/hydro/` | nearest gauge within 10 km | 27/27 in the probe, 46/47 over all runs (one transient failure; the report offers a retry). `hydro2` answers an empty body. |
+
+Dropped: BDOT10k composition WMS (GetFeatureInfo returned no features at 27/27 points; the REST service is 401 and GESUT already covers power lines), UKE base-station permits (a dane.gov.pl file last dated 2024-05-31, no live query), PIG-PIB `geosrodowisko/haldy` and `waterprotect` (only a generic slope layer answered; 3 timeouts in 27), EMUiA address WMS (empty GetFeatureInfo; UUG replaces it), GUGiK 3D buildings and BDOT10k data WMS/WFS (401), internet.gov.pl API (403 without credentials), EEA noise and Corine WMS (503).

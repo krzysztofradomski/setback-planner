@@ -1,5 +1,5 @@
 import{test}from'node:test';import assert from'node:assert/strict';
-import{tileElements,readRcn,priceSummary,readRcnHomes,homeSummary,yearTrend,readPog,readIdentify,missingInsights,readRspo,askingSummary,readOsm,readOtodom,readOlx,distanceToParcel,pointsToParcel,parseInsightsQuery,slug}from'../public/core/site-insights.ts';
+import{tileElements,readRcn,priceSummary,readRcnHomes,homeSummary,yearTrend,readPog,readIdentify,missingInsights,readRspo,askingSummary,readOsm,readOtodom,readOlx,distanceToParcel,pointsToParcel,parseInsightsQuery,slug,readAddress,readTown,readClimate,readRiver}from'../public/core/site-insights.ts';
 import{soilClasses}from'../public/core/report-insights.ts';
 import{geographicPoint as geo}from'../public/core/geospatial.ts';
 import{projectReport}from'../public/core/reports.ts';
@@ -59,8 +59,10 @@ test('general plan zones, PIG identify answers and protection zones are read',()
 
 test('failed sources are listed for the retry button and keep the answer out of the cache',()=>{
   const ok={status:'ok' as const},base={retrievedAt:'',osm:{status:'ok' as const,source:'overpass' as const,powerLines:[],nuisance:[]},drives:[],prices:{...ok,radius:1500,count:1,sales:[]},listings:{...ok,searched:[],items:[]},homes:{houses:{...ok,count:1,trend:[],sales:[]},flats:{...ok,count:1,trend:[],sales:[]}},
-    solar:{kwhPerKwp:1,angle:1,azimuth:0,database:'',years:''},air:{station:'',distance:1,index:'',at:''},stats:{unit:'',population:[],dwellings:[],migration:[],buildMonths:[]},pog:{status:'none' as const,zones:[]},geology:{status:'found' as const},motion:{status:'found' as const},asbestos:{status:'none' as const,count:0,onParcel:false},forestStand:{status:'none' as const},homeListings:{houses:{status:'none' as const,count:0,items:[]},flats:{status:'none' as const,count:0,items:[]}}};
+    solar:{kwhPerKwp:1,angle:1,azimuth:0,database:'',years:''},air:{station:'',distance:1,index:'',at:''},stats:{unit:'',population:[],dwellings:[],migration:[],buildMonths:[]},pog:{status:'none' as const,zones:[]},geology:{status:'found' as const},motion:{status:'found' as const},asbestos:{status:'none' as const,count:0,onParcel:false},forestStand:{status:'none' as const},homeListings:{houses:{status:'none' as const,count:0,items:[]},flats:{status:'none' as const,count:0,items:[]}},
+    climate:{years:'',frostDays:0,rainMm:0,snowCm:0,maxGustKmh:0},address:{status:'none' as const},town:{status:'none' as const},river:{status:'none' as const}};
   assert.deepEqual(missingInsights(base),[]);
+  assert.deepEqual(missingInsights({...base,climate:undefined,town:{status:'error'},river:{status:'error'}}).map(x=>x[1]),['klimat (Open-Meteo)','adres i granice miasta (GUGiK)','wodowskaz (IMGW)']);
   const broken=missingInsights({...base,osm:{...base.osm,source:'tiles'},air:undefined,asbestos:{status:'error',count:0,onParcel:false}});
   assert.deepEqual(broken.map(x=>x[1]),['OpenStreetMap: szkoły, przedszkola, sklepy, drogi, linie energetyczne','jakość powietrza (GIOŚ)','baza azbestowa']);
   // The main answer carries tile-based OpenStreetMap: it is complete without Overpass, which comes in its own request.
@@ -273,4 +275,38 @@ test('nearby features carry the compass direction from the parcel; the report sa
   assert.doesNotMatch(ads,/Weryfikacja rynkowa/,'plot listings sit with the plot prices');
   assert.match(ads,/<a href="https:\/\/www\.olx\.pl\/d\/oferta\/x\.html">Dom 150 m²<\/a><br><small>OLX · Błonie · 1\s?200 m/);
   assert.match(ads,/id="t-flats">Mieszkania<\/h3><p>Brak transakcji mieszkaniami w rejestrze cen w okolicy\. Portale ogłoszeniowe nie odpowiedziały\.<\/p>/);
+});
+
+// Shapes served on 2026-12-02 by GUGiK UUG, PRG WFS, Open-Meteo archive and IMGW hydro (trimmed).
+test('address, town limits, climate and river gauge are read as given and refuse empty answers',async()=>{
+  assert.deepEqual(readAddress('{"results":{"1":{"city":"Piaseczno","street":"Jana Pawła II","number":"11","code":"05-500","distance":"8.93"}}}'),{status:'found',city:'Piaseczno',number:'11',street:'Jana Pawła II',postcode:'05-500',distance:9});
+  assert.deepEqual(readAddress('{"results":{}}'),{status:'none'});
+  assert.deepEqual(readTown('<wfs:FeatureCollection numberMatched="1"><wfs:member><ms:A04_Granice_miast><ms:JPT_NAZWA_>Piaseczno - miasto</ms:JPT_NAZWA_></ms:A04_Granice_miast></wfs:member></wfs:FeatureCollection>'),{status:'found',name:'Piaseczno'});
+  assert.deepEqual(readTown('<wfs:FeatureCollection numberMatched="0"></wfs:FeatureCollection>'),{status:'none'});
+  assert.throws(()=>readTown('<ServiceExceptionReport/>'));
+  const days=730,time=Array.from({length:days},(_,i)=>new Date(Date.UTC(2024,0,1+i)).toISOString().slice(0,10));
+  const c=readClimate({daily:{time,temperature_2m_min:time.map((_,i)=>i%10===0?-3:5),precipitation_sum:time.map(()=>2),snowfall_sum:time.map((_,i)=>i%73===0?10:0),wind_gusts_10m_max:time.map((_,i)=>i===5?101.4:40)}});
+  assert.deepEqual(c,{years:'2024–2025',frostDays:37,rainMm:731,snowCm:50,maxGustKmh:101});
+  assert.throws(()=>readClimate({daily:{time:[]}}));
+  const at=geographicPoint([500000,500000]),near=geographicPoint([503000,500000]),far=geographicPoint([520000,500000]);
+  const st=(name:string,[lon,lat]:[number,number],level:string|null)=>({stacja:name,rzeka:'Jeziorka',lon:String(lon),lat:String(lat),stan_wody:level,stan_ostrzegawczy:'300',stan_alarmowy:'350',stan_wody_data_pomiaru:'2026-12-02 16:20:00'});
+  assert.deepEqual(readRiver([st('Daleko',far,'100'),st('Bez odczytu',at,null),st('Piaseczno',near,'310')],[500000,500000]),{status:'found',station:'Piaseczno',river:'Jeziorka',distance:3000,level:310,warning:300,alarm:350,at:'2026-12-02 16:20:00'});
+  assert.deepEqual(readRiver([st('Daleko',far,'100')],[500000,500000]),{status:'none'});
+  // The report: town limits lift the farmland conversion risk; climate, address, gauge and network shares are shown.
+  const {insightFacts,insightSections}=await import('../public/core/report-insights.ts');
+  const scene=parseScene({plot:[{x:0,y:0},{x:20,y:0},{x:20,y:20},{x:0,y:20}]});
+  const empty={status:'none' as const,features:[]},layers={...Object.fromEntries(['planning','utilities','environment','flood','groundwater','landslides','mining','wells','heritage'].map(id=>[id,empty])),cadastre:{status:'found',features:[{attrs:{'Oznaczenie użytku':'RIIIa'}}]}};
+  const insights={retrievedAt:'2026-12-02T10:00:00Z',osm:{status:'ok' as const,powerLines:[],nuisance:[]},drives:[],prices:{status:'none' as const,radius:1500,count:0,sales:[]},listings:{status:'none' as const,searched:[],items:[]},
+    address:readAddress('{"results":{"1":{"city":"Piaseczno","street":"Jana Pawła II","number":"11","code":"05-500","distance":"8.93"}}}'),town:{status:'found' as const,name:'Piaseczno'},climate:c,river:{status:'found' as const,station:'Piaseczno',river:'Jeziorka',distance:3000,level:310,warning:300,alarm:350,at:'2026-12-02 16:20:00'},
+    stats:{unit:'Piaseczno',population:[{year:'2020',val:1},{year:'2025',val:1}],dwellings:[],migration:[],buildMonths:[],sewer:[{year:'2020',val:80.1},{year:'2025',val:87.6}]}};
+  const ctx={scene,lang:'pl' as const,area:400,buildable:100,coverage:0,buildings:0,failing:0,site:{layers,networkDistances:{},ortho:{captures:[]},insights} as never};
+  const f=insightFacts(ctx),html=insightSections(ctx,f);
+  assert.ok(!f.risks.some(r=>/klas I–III/.test(r.title)),'no farmland risk inside town limits');
+  assert.ok(f.strengths.some(r=>/w granicach miasta Piaseczno/.test(r.title)));
+  assert.ok(f.risks.some(r=>/stanu ostrzegawczego: Piaseczno/.test(r.title)),'gauge above warning is a risk');
+  assert.match(html,/Najbliższy adres<\/td><td>Jana Pawła II 11, 05-500 Piaseczno \(9 m\)/);
+  assert.match(html,/niewymagane w granicach miasta/);
+  assert.match(html,/Dni z przymrozkiem w roku[^<]*<\/td><td>37<\/td>[\s\S]*Najsilniejszy poryw wiatru<\/td><td>101 km\/h/);
+  assert.match(html,/Mieszkańcy z kanalizacją \(%\)<\/td><td class="num"><b>87,6<\/b>[\s\S]*?↑ \+7,5 p\.p\./);
+  assert.match(html,/Wodowskaz \(IMGW\)<\/td><td>Piaseczno – Jeziorka, 3,0 km: 310 cm, ostrzegawczy 300, alarmowy 350/);
 });

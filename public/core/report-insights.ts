@@ -73,9 +73,13 @@ export function insightFacts(c: InsightContext) {
   checks.push(T('Cadastral map and land register extract: is the access road a municipal road parcel (“dr”)?', 'Mapa ewidencyjna i wypis z rejestru gruntów: czy droga dojazdowa to działka drogowa gminy („dr”).'));
 
   // Ground, water, nature
-  if (soil.valuable) { risks.push({ title: T('Valuable farmland (class I–III)', 'Grunt rolny klas I–III'), text: T('Outside city limits building needs a decision excluding the land from farming, a one-off fee and annual charges.', 'Poza granicami miast budowa wymaga decyzji o wyłączeniu z produkcji rolnej, opłaty jednorazowej i opłat rocznych.') }); checks.push(T('Application to exclude the land from agricultural production.', 'Wniosek o wyłączenie gruntu z produkcji rolnej.')); }
+  const town = ins?.town;
+  if (soil.valuable && town?.status === 'found') strengths.push({ title: T(`Farmland within the limits of ${town.name}`, `Grunt rolny w granicach miasta ${town.name}`), text: T('Agricultural land inside town limits needs no decision excluding it from farming (Farmland Protection Act, art. 5b).', 'Grunty rolne w granicach administracyjnych miast nie wymagają decyzji o wyłączeniu z produkcji rolnej (art. 5b ustawy o ochronie gruntów rolnych i leśnych).') });
+  else if (soil.valuable) { risks.push({ title: T('Valuable farmland (class I–III)', 'Grunt rolny klas I–III'), text: T('Outside city limits building needs a decision excluding the land from farming, a one-off fee and annual charges.', 'Poza granicami miast budowa wymaga decyzji o wyłączeniu z produkcji rolnej, opłaty jednorazowej i opłat rocznych.') }); checks.push(T('Application to exclude the land from agricultural production.', 'Wniosek o wyłączenie gruntu z produkcji rolnej.')); }
   else if (soil.classes.length) strengths.push({ title: T(`Soil ${soil.classes.join(', ')}`, `Grunt ${soil.classes.join(', ')}`), text: T('Classes IV–VI: no farmland conversion fees for a house.', 'Klasy IV–VI: bez opłat za wyłączenie z produkcji rolnej pod dom.') });
   if (soil.forest) risks.push({ title: T('Forest land in the cadastre', 'Grunt leśny w ewidencji'), text: T('It must be excluded from forest production first; the State Forests may have a right of first refusal.', 'Wymaga wyłączenia z produkcji leśnej; Lasy Państwowe mogą mieć prawo pierwokupu.') });
+  const rv = ins?.river;
+  if (rv?.status === 'found' && rv.level !== undefined && rv.warning !== undefined && rv.level >= rv.warning) risks.push({ title: T(`River above its warning level at ${rv.station}`, `Rzeka powyżej stanu ostrzegawczego: ${rv.station}`), text: T(`${rv.river ?? ''} ${rv.level} cm (warning ${rv.warning} cm${rv.alarm !== undefined ? `, alarm ${rv.alarm} cm` : ''}), gauge ${dec(rv.distance! / 1000, pl)} km from the parcel (IMGW-PIB, ${rv.at ?? ''}).`, `${rv.river ?? ''} ${rv.level} cm (ostrzegawczy ${rv.warning} cm${rv.alarm !== undefined ? `, alarmowy ${rv.alarm} cm` : ''}), wodowskaz ${dec(rv.distance! / 1000, pl)} km od działki (IMGW-PIB, ${rv.at ?? ''}).`) });
   if (found('flood')) risks.push({ title: T('Flood hazard zone', 'Strefa zagrożenia powodziowego'), text: siteSummary('flood', layers!.flood) });
   if (found('groundwater')) risks.push({ title: T('Risk of groundwater flooding', 'Ryzyko podtopień'), text: T('A basement may be impractical.', 'Podpiwniczenie może być nieopłacalne.') });
   if (found('groundwater') || (terrain && terrain.slopePercent >= 5)) checks.push(T('Geotechnical survey of the ground and water table.', 'Badania geotechniczne gruntu i poziomu wód gruntowych.'));
@@ -194,9 +198,12 @@ export function insightParts(c: InsightContext, f: InsightFacts) {
   const near = (x?: { name?: string; kind: string; distance: number; detail?: string; bearing?: number }, showKind = false) => x ? `${x.name ?? (showKind ? unnamed : '')}${showKind ? ` (${x.kind})` : ''}${x.name || showKind ? ', ' : ''}${where(x)}${x.detail ? ' · ' + x.detail : ''}` : osm?.status === 'ok' ? T('none nearby', 'brak w pobliżu') : undefined;
   const card = (title: string, source: string, body: string, cls = '') => `<article class="site${cls ? ' ' + cls : ''}"><h3>${esc(title)}</h3><small>${esc(source)}</small>${body}</article>`;
   const terrain = c.scene.terrain;
-  const ground = card(T('Land register and ground', 'Ewidencja gruntów i teren'), 'EGiB / KIEG, NMT GUGiK', rows([
+  const ad = ins?.address, tw = ins?.town;
+  const ground = card(T('Land register and ground', 'Ewidencja gruntów i teren'), 'EGiB / KIEG, NMT, UUG, PRG GUGiK', rows([
+    [T('Nearest address', 'Najbliższy adres'), ad?.status === 'found' ? `${[ad.street, ad.number].filter(Boolean).join(' ')}, ${ad.postcode ? ad.postcode + ' ' : ''}${ad.city}${ad.distance ? ` (${m(ad.distance)})` : ''}` : ad?.status === 'none' ? T('no address point within 100 m', 'brak punktu adresowego w promieniu 100 m') : undefined],
+    [T('Town limits', 'Granice miasta'), tw?.status === 'found' ? T(`inside ${tw.name}`, `w granicach miasta ${tw.name}`) : tw?.status === 'none' ? T('outside town limits', 'poza granicami miast') : undefined],
     [T('Land use and soil class', 'Użytki i klasy'), f.use || undefined],
-    [T('Farmland conversion', 'Wyłączenie z produkcji rolnej'), f.soil.classes.length ? (f.soil.valuable ? T('needed, fees for classes I–III', 'wymagane, opłaty dla klas I–III') : T('no fees (classes IV–VI)', 'bez opłat (kl. IV–VI)')) : f.soil.built ? T('already building land', 'grunt już budowlany') : undefined],
+    [T('Farmland conversion', 'Wyłączenie z produkcji rolnej'), f.soil.classes.length ? (f.soil.valuable && tw?.status === 'found' ? T('not needed inside town limits', 'niewymagane w granicach miasta') : f.soil.valuable ? T('needed, fees for classes I–III', 'wymagane, opłaty dla klas I–III') : T('no fees (classes IV–VI)', 'bez opłat (kl. IV–VI)')) : f.soil.built ? T('already building land', 'grunt już budowlany') : undefined],
     [T('Elevation', 'Rzędne terenu'), f.zs.length ? `${dec(Math.min(...f.zs), pl)}–${dec(Math.max(...f.zs), pl)} m n.p.m.` : undefined],
     [T('Average slope', 'Średni spadek'), terrain ? `${dec(terrain.slopePercent, pl)}%` : undefined],
   ]));
@@ -243,6 +250,7 @@ export function insightParts(c: InsightContext, f: InsightFacts) {
     [T('Power lines', 'Linie energetyczne'), osm?.source === 'tiles' ? T('no data this time – generate the report again', 'brak danych tym razem – wygeneruj raport ponownie') : osm?.status === 'ok' ? (osm.powerLines.length ? osm.powerLines.map(p => `${p.kind}${p.detail ? ' ' + p.detail : ''}: ${where(p)}`).join(', ') : T('none within 1.2 km', 'brak w promieniu 1,2 km')) : undefined],
     [T('Nuisance sites', 'Obiekty uciążliwe'), osm?.status === 'ok' ? (osm.nuisance.length ? osm.nuisance.map(x => `${x.kind}${x.name ? ` „${x.name}”` : ''}: ${where(x)}`).join('; ') : T('none mapped nearby', 'brak w pobliżu')) : undefined],
     [T('Buildings within 200 m', 'Budynki w promieniu 200 m'), osm?.buildings200 !== undefined ? String(osm.buildings200) : c.neighbours !== undefined ? String(c.neighbours) : undefined],
+    [T('River gauge (IMGW)', 'Wodowskaz (IMGW)'), ins?.river?.status === 'found' ? `${ins.river.station}${ins.river.river ? ` – ${ins.river.river}` : ''}, ${dec(ins.river.distance! / 1000, pl)} km: ${ins.river.level} cm${ins.river.warning !== undefined ? T(`, warning ${ins.river.warning}`, `, ostrzegawczy ${ins.river.warning}`) : ''}${ins.river.alarm !== undefined ? T(`, alarm ${ins.river.alarm}`, `, alarmowy ${ins.river.alarm}`) : ''}` : ins?.river?.status === 'none' ? T('none within 10 km', 'brak w promieniu 10 km') : undefined],
     [T('Heritage register', 'Rejestr zabytków'), heritage === 'found' ? T('monument at the parcel', 'zabytek w punkcie działki') : heritage === 'none' ? T('none', 'brak') : heritage ? T('no answer', 'brak odpowiedzi') : undefined],
   ]));
   const amen = osm?.amenities;
@@ -266,6 +274,13 @@ export function insightParts(c: InsightContext, f: InsightFacts) {
     [T('Yearly yield of 1 kWp', 'Roczna produkcja z 1 kWp'), `${n0(sol.kwhPerKwp)} kWh`],
     [T('Best fixed setting', 'Optymalne ustawienie'), T(`${sol.angle}° tilt, azimuth ${sol.azimuth}° (0° = south)`, `nachylenie ${sol.angle}°, azymut ${sol.azimuth}° (0° = południe)`)],
   ]) + `<p><small>${T('PVGIS default 14% system losses; terrain horizon included.', 'Straty instalacji 14% (domyślne PVGIS); uwzględniony horyzont terenu.')}</small></p>` : `<p>${T('PVGIS did not answer.', 'PVGIS nie odpowiedział.')}</p>`);
+  const cl = ins?.climate;
+  const climate = card(T('Climate', 'Klimat'), T(`Open-Meteo, ERA5 reanalysis (Copernicus/ECMWF)${cl ? `, ${cl.years}` : ''}`, `Open-Meteo, reanaliza ERA5 (Copernicus/ECMWF)${cl ? `, ${cl.years}` : ''}`), cl ? rows([
+    [T('Frost days a year (minimum below 0 °C)', 'Dni z przymrozkiem w roku (min. poniżej 0 °C)'), n0(cl.frostDays)],
+    [T('Precipitation a year', 'Opady w roku'), `${n0(cl.rainMm)} mm`],
+    [T('Snowfall a year', 'Opad śniegu w roku'), `${n0(cl.snowCm)} cm`],
+    [T('Strongest gust', 'Najsilniejszy poryw wiatru'), `${n0(cl.maxGustKmh)} km/h`],
+  ]) + `<p><small>${T('Yearly averages of a ~10 km weather model grid at the parcel; snow and wind loads for the design follow the Eurocode zones.', 'Średnie roczne z siatki modelu pogodowego (~10 km) w punkcie działki; obciążenia śniegiem i wiatrem w projekcie przyjmuje się wg stref Eurokodu.')}</small></p>` : `<p>${T('Open-Meteo did not answer.', 'Open-Meteo nie odpowiedział.')}</p>`);
   const airCard = card(T('Air quality', 'Jakość powietrza'), T('GIOŚ, state monitoring network', 'GIOŚ, Państwowy Monitoring Środowiska'), air ? rows([
     [T('Nearest station', 'Najbliższa stacja'), `${air.station}, ${dec(air.distance / 1000, pl)} km`],
     [T('Index at report time', 'Indeks w chwili raportu'), `${air.index}${air.at ? ` (${air.at})` : ''}`],
@@ -290,14 +305,15 @@ export function insightParts(c: InsightContext, f: InsightFacts) {
     return `<svg class="spark" viewBox="0 0 90 24" width="90" height="24" aria-hidden="true">${zero}<polyline points="${vs.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ')}"/><circle cx="${x(vs.length - 1).toFixed(1)}" cy="${y(vs[vs.length - 1]).toFixed(1)}" r="2.2"/></svg>`;
   };
   const avg = (xs: Stat[]) => xs.reduce((t, x) => t + x.val, 0) / xs.length;
-  const metric = (label: string, xs: Stat[] | undefined, unit: (v: number) => string, flow: boolean, good: 'up' | 'down') => {
+  /** `points`: the series is itself a share in %, so its change is told in percentage points. */
+  const metric = (label: string, xs: Stat[] | undefined, unit: (v: number) => string, flow: boolean, good: 'up' | 'down', points = false) => {
     if (!xs || xs.length < 2) return '';
     const early = flow && xs.length >= 6 ? xs.slice(0, 3) : [xs[0]], late = flow && xs.length >= 6 ? xs.slice(-3) : [xs[xs.length - 1]];
-    const a = avg(early), b = avg(late), diff = b - a, pct = a > 0 ? (b / a - 1) * 100 : undefined, flat = pct !== undefined ? Math.abs(pct) < 1 : Math.abs(diff) < 0.5;
+    const a = avg(early), b = avg(late), diff = b - a, pct = a > 0 && !points ? (b / a - 1) * 100 : undefined, flat = pct !== undefined ? Math.abs(pct) < 1 : Math.abs(diff) < 0.5;
     const span = early.length > 1 ? `${early[0].year}–${early[2].year} → ${late[0].year}–${late[2].year}` : `${early[0].year}–${late[0].year}`;
     // Flows show the recent 3-year average the arrow uses (the overview tile shows the same); levels their latest year.
     const tone = flat ? 'flat' : (diff > 0) === (good === 'up') ? 'good' : 'bad', last = xs[xs.length - 1], now = late.length > 1 ? { val: b, year: T(`avg ${late[0].year}–${late[2].year}`, `śr. ${late[0].year}–${late[2].year}`) } : last;
-    const shown = pct !== undefined ? `${pct >= 0 ? '+' : '−'}${dec(Math.abs(pct), pl)}%` : `${diff >= 0 ? '+' : '−'}${unit(Math.abs(diff))}`;
+    const shown = pct !== undefined ? `${pct >= 0 ? '+' : '−'}${dec(Math.abs(pct), pl)}%` : `${diff >= 0 ? '+' : '−'}${unit(Math.abs(diff))}${points ? T(' pp', ' p.p.') : ''}`;
     return `<tr><td>${esc(label)}</td><td class="num"><b>${esc(unit(now.val))}</b> <small>${esc(now.year)}</small></td><td>${spark(xs)}</td><td class="chg ${tone}"><b>${flat ? '→' : diff > 0 ? '↑' : '↓'} ${esc(shown)}</b><br><small>${esc(span)}</small></td></tr>`;
   };
   const int = (v: number) => n0(Math.round(v)), signed = (v: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${n0(Math.round(Math.abs(v)))}`;
@@ -310,6 +326,10 @@ export function insightParts(c: InsightContext, f: InsightFacts) {
     metric(T('New businesses a year, per 10,000', 'Nowe firmy rocznie, na 10 tys.'), st.newBusinesses, int, true, 'up'),
     metric(T('Closed businesses a year, per 10,000', 'Wykreślone firmy rocznie, na 10 tys.'), st.closedBusinesses, int, true, 'down'),
     metric(T('Commune investment per resident (zł a year)', 'Inwestycje gminy na mieszkańca (zł rocznie)'), st.investment, int, true, 'up'),
+    metric(T('Residents on the water main (%)', 'Mieszkańcy z wodociągiem (%)'), st.water, v => dec(v, pl), false, 'up', true),
+    metric(T('Residents on the sewer (%)', 'Mieszkańcy z kanalizacją (%)'), st.sewer, v => dec(v, pl), false, 'up', true),
+    metric(T('Residents on gas (%)', 'Mieszkańcy z gazem (%)'), st.gas, v => dec(v, pl), false, 'up', true),
+    metric(T('Registered unemployed (% of working age)', 'Bezrobotni zarejestrowani (% w wieku produkcyjnym)'), st.unemployment, v => dec(v, pl), false, 'down', true),
   ].join('') : '';
   const commune = card(T('The commune in numbers', 'Gmina w liczbach'), `GUS, Bank Danych Lokalnych${st ? ' · ' + st.unit : ''}`, rowsHtml
     ? `<table class="stats metrics"><tr><th></th><th class="num">${T('Now', 'Obecnie')}</th><th>${T('Over the years', 'W kolejnych latach')}</th><th>${T('Change', 'Zmiana')}</th></tr>${rowsHtml}</table>
@@ -372,7 +392,7 @@ export function insightParts(c: InsightContext, f: InsightFacts) {
   return {
     review: `<h2>${T('Risks to check', 'Ryzyka do sprawdzenia')}</h2>${list(f.risks, 'risks')}<h2>${T('Strengths', 'Mocne strony')}</h2>${list(f.strengths, 'strengths')}`,
     parcelHead: `<h2 class="group">${T('The parcel: ground, utilities, land register', 'Działka: teren, grunt, media, księga')}</h2>`,
-    parcel: `${ground}${geoCard}${media}${register}${ins ? solar : ''}`,
+    parcel: `${ground}${geoCard}${media}${register}${ins ? solar + climate : ''}`,
     history,
     planning: pogCard,
     surroundingsHead: `<h2 class="group">${T('Surroundings and everyday life', 'Otoczenie i życie codzienne')}</h2>${osm?.status === 'error' ? `<p><small>${T('OpenStreetMap did not answer in time: road, transport and surroundings are missing. Generate the report again in a moment.', 'OpenStreetMap nie odpowiedział na czas: brak danych o drodze, komunikacji i otoczeniu. Wygeneruj raport ponownie za chwilę.')}</small></p>` : ''}`,

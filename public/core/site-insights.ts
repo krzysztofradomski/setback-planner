@@ -23,7 +23,15 @@ export interface SiteInsights {
   /** GIOŚ: the current air-quality index at the nearest state monitoring station. */
   air?: { station: string; distance: number; index: string; at: string };
   /** GUS Bank Danych Lokalnych: the commune's yearly figures. */
-  stats?: { unit: string; population: Stat[]; dwellings: Stat[]; migration: Stat[]; buildMonths: Stat[]; investment?: Stat[]; businesses?: Stat[]; newBusinesses?: Stat[]; closedBusinesses?: Stat[] };
+  stats?: { unit: string; population: Stat[]; dwellings: Stat[]; migration: Stat[]; buildMonths: Stat[]; investment?: Stat[]; businesses?: Stat[]; newBusinesses?: Stat[]; closedBusinesses?: Stat[]; water?: Stat[]; sewer?: Stat[]; gas?: Stat[]; unemployment?: Stat[] };
+  /** GUGiK address service: the nearest official address point within 100 m of the parcel point. */
+  address?: { status: 'found' | 'none' | 'error'; street?: string; number?: string; city?: string; postcode?: string; distance?: number };
+  /** PRG (GUGiK): the town whose administrative limits hold the parcel point; farmland inside towns needs no conversion decision. */
+  town?: { status: 'found' | 'none' | 'error'; name?: string };
+  /** Open-Meteo historical weather (ERA5 reanalysis, Copernicus/ECMWF) at the parcel: yearly averages over `years`. */
+  climate?: { years: string; frostDays: number; rainMm: number; snowCm: number; maxGustKmh: number };
+  /** IMGW-PIB: the nearest river gauge within 10 km and its current reading against its warning and alarm levels (cm). */
+  river?: { status: 'found' | 'none' | 'error'; station?: string; river?: string; distance?: number; level?: number; warning?: number; alarm?: number; at?: string };
   drives: (Near & { km: number; minutes: number })[];
   prices: { status: 'ok' | 'none' | 'error'; radius: number; count: number; median?: number; q1?: number; q3?: number; estimate?: number; buildingOnly?: boolean; sales: Sale[]; trend?: YearMedian[]; basis?: 'year' | 'recent' };
   /** Otodom and OLX: houses and flats for sale in the commune, with median asking prices. */
@@ -141,13 +149,14 @@ export function readAqIndex(j: { AqIndex?: Record<string, string | number | null
   return { station: station.name, distance: station.distance, index, at: String(at ?? '') };
 }
 /** GUS BDL variables: population (72305), dwellings completed (748601), net migration (1365234), months to build a new single-family house (747069). */
-// investment: the commune's investment spending per resident (zł); businesses: REGON entities per 10 000 residents, new and removed.
-export const bdlVariables = { population: 72305, dwellings: 748601, migration: 1365234, buildMonths: 747069, investment: 1725023, businesses: 60530, newBusinesses: 60529, closedBusinesses: 60528 } as const;
+// investment: the commune's investment spending per resident (zł); businesses: REGON entities per 10 000 residents, new and removed;
+// water, sewer, gas: % of residents using each network; unemployment: registered unemployed, % of working-age residents.
+export const bdlVariables = { population: 72305, dwellings: 748601, migration: 1365234, buildMonths: 747069, investment: 1725023, businesses: 60530, newBusinesses: 60529, closedBusinesses: 60528, water: 79133, sewer: 79130, gas: 79127, unemployment: 79214 } as const;
 export function readBdl(j: { results?: { id: number | string; values?: { year: string; val: number }[] }[] }, unit: string): NonNullable<SiteInsights['stats']> {
   const series = (id: number) => (j.results?.find(r => Number(r.id) === id)?.values ?? []).filter(v => Number.isFinite(v.val)).map(v => ({ year: v.year, val: v.val }));
   // A decade of residents for the population trend; the other series feed a 6-year table.
   const out = { unit, population: series(bdlVariables.population).slice(-11), dwellings: series(bdlVariables.dwellings).slice(-6), migration: series(bdlVariables.migration).slice(-6), buildMonths: series(bdlVariables.buildMonths).slice(-6) };
-  for (const k of ['investment', 'businesses', 'newBusinesses', 'closedBusinesses'] as const) { const xs = series(bdlVariables[k]).slice(-11); if (xs.length) (out as NonNullable<SiteInsights['stats']>)[k] = xs; }
+  for (const k of ['investment', 'businesses', 'newBusinesses', 'closedBusinesses', 'water', 'sewer', 'gas', 'unemployment'] as const) { const xs = series(bdlVariables[k]).slice(-11); if (xs.length) (out as NonNullable<SiteInsights['stats']>)[k] = xs; }
   if (!out.population.length) throw new Error('No GUS data');
   return out;
 }
@@ -315,6 +324,35 @@ export function readIdentify(json: string): Map<number, Record<string, string>[]
   for (const r of (JSON.parse(json) as { results?: { layerId: number; attributes: Record<string, string> }[] }).results ?? []) out.set(r.layerId, [...out.get(r.layerId) ?? [], r.attributes]);
   return out;
 }
+/** Nearest address point from a GUGiK UUG GetAddressReverse answer (radius 100 m). */
+export function readAddress(json: string): NonNullable<SiteInsights['address']> {
+  const r = Object.values((JSON.parse(json) as { results?: Record<string, { city?: string; street?: string | null; number?: string; code?: string; distance?: string }> }).results ?? {})[0];
+  if (!r?.city || !r.number) return { status: 'none' };
+  return { status: 'found', city: r.city, number: r.number, ...opt('street', r.street ?? undefined), ...opt('postcode', r.code), distance: Math.round(Number(r.distance) || 0) };
+}
+/** Town name from a PRG WFS answer for the A04_Granice_miast layer ("Piaseczno - miasto" → "Piaseczno"). */
+export function readTown(xml: string): NonNullable<SiteInsights['town']> {
+  if (!/<wfs:FeatureCollection/.test(xml)) throw new Error('No WFS answer');
+  const name = xml.match(/<ms:JPT_NAZWA_>([^<]+)</)?.[1].trim().replace(/\s+-\s+(miasto|gmina miejska)$/, '');
+  return name ? { status: 'found', name } : { status: 'none' };
+}
+/** Yearly averages from an Open-Meteo archive answer with daily temperature_2m_min, precipitation_sum, snowfall_sum, wind_gusts_10m_max. */
+export function readClimate(j: { daily?: { time?: string[]; temperature_2m_min?: (number | null)[]; precipitation_sum?: (number | null)[]; snowfall_sum?: (number | null)[]; wind_gusts_10m_max?: (number | null)[] } }): NonNullable<SiteInsights['climate']> {
+  const d = j.daily, time = d?.time ?? [];
+  if (time.length < 360 || !d?.temperature_2m_min?.some(v => v !== null)) throw new Error('No climate data');
+  const years = time.length / 365.25, sum = (xs?: (number | null)[]) => (xs ?? []).reduce<number>((t, v) => t + (v ?? 0), 0);
+  return { years: `${time[0].slice(0, 4)}–${time.at(-1)!.slice(0, 4)}`, frostDays: Math.round(d.temperature_2m_min.filter(v => v !== null && v < 0).length / years),
+    rainMm: Math.round(sum(d.precipitation_sum) / years), snowCm: Math.round(sum(d.snowfall_sum) / years), maxGustKmh: Math.round(Math.max(...(d.wind_gusts_10m_max ?? []).filter((v): v is number => v !== null))) };
+}
+/** Nearest IMGW river gauge within 10 km from the hydro list, with its reading in cm. */
+export function readRiver(stations: Record<string, string | null>[], point: P): NonNullable<SiteInsights['river']> {
+  const num = (v: string | null | undefined) => v === null || v === undefined || v === '' ? undefined : Number(v);
+  const s = stations.map(x => { const at = projectPoint([Number(x.lon), Number(x.lat)]); return { x, d: Math.hypot(at[0] - point[0], at[1] - point[1]) }; })
+    .filter(s => Number.isFinite(s.d) && num(s.x.stan_wody) !== undefined).sort((a, b) => a.d - b.d)[0];
+  if (!s || s.d > 10000) return { status: 'none' };
+  const { x } = s;
+  return { status: 'found', station: x.stacja ?? '', ...opt('river', x.rzeka ?? undefined), distance: Math.round(s.d), level: num(x.stan_wody), ...opt('warning', num(x.stan_ostrzegawczy)), ...opt('alarm', num(x.stan_alarmowy)), ...opt('at', x.stan_wody_data_pomiaru ?? undefined) };
+}
 
 /** Sources that failed this time, as [English, Polish] labels: the report offers to fetch them again and the worker
  *  does not cache an answer with gaps. */
@@ -333,6 +371,9 @@ export function missingInsights(i: SiteInsights, osm = true): [string, string][]
   if (i.asbestos?.status === 'error') out.push(['asbestos database', 'baza azbestowa']);
   if (i.forestStand?.status === 'error') out.push(['State Forests database', 'Bank Danych o Lasach']);
   if (i.schools?.status === 'error') out.push(['schools and kindergartens (RSPO)', 'szkoły i przedszkola (RSPO)']);
+  if (!i.climate) out.push(['climate (Open-Meteo)', 'klimat (Open-Meteo)']);
+  if (i.address?.status === 'error' || i.town?.status === 'error') out.push(['address and town limits (GUGiK)', 'adres i granice miasta (GUGiK)']);
+  if (i.river?.status === 'error') out.push(['river gauge (IMGW)', 'wodowskaz (IMGW)']);
   return out;
 }
 
@@ -521,7 +562,15 @@ export async function fetchSiteInsights(input: { point: P; ring: P[]; area: numb
     if (!unit) throw new Error('Commune not found in GUS');
     return readBdl(await json(`${base}/data/by-unit/${unit.id}?${Object.values(bdlVariables).map(v => 'var-id=' + v).join('&')}&format=json`), unit.name);
   });
-  const [osm, admin, prices, listings, solar, air, stats, homes, pog, geology, motion, asbestos, forestStand, schools, homeListings] = await Promise.allSettled([tilesTask, adminTask, pricesTask, listingsTask, solarTask, airTask, statsTask, homesTask, pogTask, geologyTask, motionTask, asbestosTask, forestTask, schoolsTask, homeListingsTask]);
+  const addressTask = get(`https://services.gugik.gov.pl/uug/?request=GetAddressReverse&location=POINT(${e.toFixed(2)}%20${n.toFixed(2)})&srid=2180`, { headers: { 'User-Agent': 'setback-planner/1.0' } }, 10000).then(readAddress);
+  // PRG WFS takes the EPSG:2180 box in northing,easting order; a 2 m box at the point asks which town holds it.
+  const townTask = get(`https://mapy.geoportal.gov.pl/wss/service/PZGIK/PRG/WFS/AdministrativeBoundaries?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=ms:A04_Granice_miast&COUNT=1&PROPERTYNAME=ms:JPT_NAZWA_&BBOX=${n - 1},${e - 1},${n + 1},${e + 1},urn:ogc:def:crs:EPSG::2180`).then(readTown);
+  // ponytail: 3 full years of daily data keeps the request light (Open-Meteo weighs requests by days; 10 years hit 429 in testing)
+  const lastYear = new Date().getFullYear() - 1;
+  const climateTask = json(`https://archive-api.open-meteo.com/v1/archive?latitude=${lat.toFixed(3)}&longitude=${lon.toFixed(3)}&start_date=${lastYear - 2}-01-01&end_date=${lastYear}-12-31&daily=temperature_2m_min,precipitation_sum,snowfall_sum,wind_gusts_10m_max&timezone=Europe%2FWarsaw`).then(readClimate);
+  // IMGW's hydro2 endpoint answers an empty body; hydro/ carries the same stations with warning and alarm levels.
+  const riverTask = json('https://danepubliczne.imgw.pl/api/data/hydro/', 15000).then(list => readRiver(list, point));
+  const [osm, admin, prices, listings, solar, air, stats, homes, pog, geology, motion, asbestos, forestStand, schools, homeListings, address, town, climate, river] = await Promise.allSettled([tilesTask, adminTask, pricesTask, listingsTask, solarTask, airTask, statsTask, homesTask, pogTask, geologyTask, motionTask, asbestosTask, forestTask, schoolsTask, homeListingsTask, addressTask, townTask, climateTask, riverTask]);
   // Drive times to the commune seat and the voivodeship capital, located with the GUGiK geocoder (stable, unlike Overpass).
   const names = admin.status === 'fulfilled' && admin.value ? [admin.value.commune.replace(/\s*\(.*\)$/, ''), capitals[admin.value.voivodeship]] : [];
   const places = (await Promise.all([...new Set(names.filter(Boolean))].map(async (name, i) => {
@@ -560,6 +609,10 @@ export async function fetchSiteInsights(input: { point: P; ring: P[]; area: numb
     ...(solar.status === 'fulfilled' ? { solar: solar.value } : {}),
     ...(air.status === 'fulfilled' ? { air: air.value } : {}),
     ...(stats.status === 'fulfilled' ? { stats: stats.value } : {}),
+    address: address.status === 'fulfilled' ? address.value : { status: 'error' },
+    town: town.status === 'fulfilled' ? town.value : { status: 'error' },
+    river: river.status === 'fulfilled' ? river.value : { status: 'error' },
+    ...(climate.status === 'fulfilled' ? { climate: climate.value } : {}),
   };
 }
 
